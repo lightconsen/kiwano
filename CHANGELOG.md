@@ -19,6 +19,23 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+## [0.4.20] - 2026-11-28
+
+**The version where the 32 MiB wall gets a handle.** The data plane refused any
+request over a hard-coded 32 MiB, and the refusal was a dead end: a bare 413, a
+request-log row with no agent, no session and a size of zero, and a message
+reading "length limit exceeded" — no ceiling, no setting, nothing to act on. A
+terminal-bench task that reads seventy screenshots resends all of them as base64
+on every turn, and it crossed that wall while its context was nowhere near the
+model's window.
+
+The wall is still there — the gateway has to hold the whole body to meter it,
+repair it and replay it — but its height is now yours. The other two findings
+this release closes are about what may be spent before the gateway knows
+anything: an unknown client key is refused at the door instead of after its
+upload, and a body the gateway cannot decode is refused rather than forwarded as
+binary that quietly parses to nothing.
+
 ### Added
 
 - **The inbound body cap is a setting, not a constant.** The data plane refused

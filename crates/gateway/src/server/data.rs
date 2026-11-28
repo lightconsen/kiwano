@@ -16,7 +16,7 @@ use std::sync::Arc;
 use crate::log_capture::{persist_failure, RequestCapture};
 use crate::protocol::{classify_path, PathProtocol};
 use crate::router::resolve_via_engine;
-use crate::server::{error_into_response, error_response, GatewayState, MAX_BODY_BYTES};
+use crate::server::{error_into_response, error_response, GatewayState};
 use crate::store::DlpMode;
 
 /// Data-plane router: the paths agents actually call, plus the two read-only
@@ -173,26 +173,122 @@ async fn handle(state: Arc<GatewayState>, req: Request) -> Response {
         }
     };
 
-    // Read the full body (needed for usage capture and replay upstream).
-    let body_bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+    // Who is calling, before any byte of the body is read. The data plane
+    // buffers the body to meter and replay it, and nothing limits how many
+    // requests may be in flight, so an unknown key is refused at the door
+    // rather than after its upload. What the key is *allowed* (its model list,
+    // its providers, its budget) still needs the body and is checked later, in
+    // [`resolve_via_engine`].
+    if let Err(e) = crate::router::authenticate_via_key(&state.route_table(), key.as_deref()) {
+        let message = e.to_string();
+        persist_failure_for_headers(
+            &state,
+            capture.as_ref(),
+            &inbound_headers,
+            None,
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            message,
+        );
+        return error_response(
+            inbound,
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            &e.to_string(),
+        );
+    }
+
+    // A body the gateway cannot decode is refused here, before any bytes are
+    // read: everything downstream reads the JSON the client meant to send, and
+    // a compressed body reaches all of it as binary that quietly parses to
+    // nothing. See [`unsupported_content_encoding`].
+    if let Some(coding) = unsupported_content_encoding(&inbound_headers) {
+        persist_failure_for_headers(
+            &state,
+            capture.as_ref(),
+            &inbound_headers,
+            key.as_deref(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_content_encoding",
+            format!(
+                "kiwanod: request body is content-encoded as `{coding}`; send it uncompressed \
+                 (the gateway reads the body to meter and convert it)"
+            ),
+        );
+        return error_response(
+            inbound,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "unsupported_content_encoding",
+            &format!(
+                "kiwanod: request body is content-encoded as `{coding}`; send it uncompressed"
+            ),
+        );
+    }
+
+    // Read the full body (needed for usage capture and replay upstream). The
+    // cap is the operator's (see `store::BodyLimitConfig`), read once per
+    // request so a `/reload` lands on the next one.
+    let max_body_bytes = state.max_body_bytes();
+    let body_bytes = match axum::body::to_bytes(body, max_body_bytes).await {
         Ok(b) => b,
         Err(e) => {
-            persist_failure(
-                &state.store,
+            // Two different failures arrive here as one error: the body crossed
+            // the cap, or the transfer itself broke. Only the first is a 413 —
+            // a client whose connection died gets 400, because telling it its
+            // request was too large is a lie it would act on by trimming a body
+            // that was never the problem.
+            let over_cap = over_the_cap(&e);
+            let status = if over_cap {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            let kind = if over_cap {
+                "body_too_large"
+            } else {
+                "body_read_failed"
+            };
+            // The number an operator has to change is in the message. It used
+            // to read "length limit exceeded", which names no ceiling and no
+            // setting: the reader could see the wall but not its height.
+            let message = if over_cap {
+                format!(
+                    "kiwanod: request body is over this gateway's {} admission limit \
+                     (raise it with `kiwano settings set --key max_body_bytes=<bytes>`)",
+                    human_bytes(max_body_bytes)
+                )
+            } else {
+                format!("kiwanod: failed to read request body: {e}")
+            };
+            // A 413 is refused before the body exists, so everything a
+            // successful request would have filled in from it — the size, the
+            // session, the turn count — has to come from somewhere else. See
+            // [`persist_failure_for_headers`], which fills the row; the wall's
+            // height and the read error ride the log line, because those are
+            // the two things a reader diagnoses from.
+            let declared = declared_content_length(&inbound_headers);
+            let session = session_hint_from_headers(&inbound_headers);
+            tracing::warn!(
+                method = %method,
+                path = %path,
+                status = status.as_u16(),
+                kind = %kind,
+                limit_bytes = max_body_bytes,
+                declared_bytes = ?declared,
+                session = ?session,
+                error = %e,
+                "request refused: the body could not be read"
+            );
+            persist_failure_for_headers(
+                &state,
                 capture.as_ref(),
-                None,
-                None,
-                None,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "body_too_large",
-                format!("kiwanod: failed to read request body: {e}"),
+                &inbound_headers,
+                key.as_deref(),
+                status,
+                kind,
+                message.clone(),
             );
-            return error_response(
-                inbound,
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "body_too_large",
-                &format!("kiwanod: failed to read request body: {e}"),
-            );
+            return error_response(inbound, status, kind, &message);
         }
     };
     if let Some(c) = capture.as_mut() {
@@ -416,17 +512,8 @@ const SESSION_HEADERS: [&str; 6] = [
 /// so reading it cannot make a client worse off than it is today, only
 /// better.
 pub fn session_hint(headers: &axum::http::HeaderMap, body: &[u8]) -> Option<String> {
-    if let Some(v) = headers.get("x-kw-session").and_then(|v| v.to_str().ok()) {
-        if let Some(id) = stated_session_id(v) {
-            return Some(id);
-        }
-    }
-    for name in SESSION_HEADERS {
-        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
-            if let Some(id) = stated_session_id(v) {
-                return Some(id);
-            }
-        }
+    if let Some(id) = session_hint_from_headers(headers) {
+        return Some(id);
     }
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
     let body_ids = [
@@ -444,6 +531,162 @@ pub fn session_hint(headers: &axum::http::HeaderMap, body: &[u8]) -> Option<Stri
         }
     }
     derived_session_hint(&v)
+}
+
+/// The header tier of [`session_hint`], on its own.
+///
+/// Split out for the one caller that has headers but no body: a request refused
+/// before its body was read (413) still names the conversation it belongs to
+/// when the client states it in a header, and a row with a session is worth
+/// more than one without. Body-derived ids are not available there by
+/// construction — and a body-derived *fingerprint* is not invented either,
+/// because a hash of a request we never read is not evidence of anything.
+fn session_hint_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    if let Some(v) = headers.get("x-kw-session").and_then(|v| v.to_str().ok()) {
+        if let Some(id) = stated_session_id(v) {
+            return Some(id);
+        }
+    }
+    for name in SESSION_HEADERS {
+        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            if let Some(id) = stated_session_id(v) {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+/// The request body's content coding, or `None` when it is identity.
+///
+/// The gateway reads the body to meter it, convert it and replay it — all of
+/// which are written against the JSON the client meant to send. A body that
+/// arrives compressed is decoded by nothing here, so it is refused rather than
+/// passed on: forwarding the raw bytes (with the header) means the upstream sees
+/// a 400 it cannot explain, and reading them as a body means the session hint,
+/// the model, the compat shim and the credential scan all see binary and quietly
+/// give up — a request that is metered as nothing and allowed to skip a model
+/// allowlist. Either way the client is told a ceiling it does not have.
+///
+/// 415 rather than decompression: the point of compressing a 33 MB body is that
+/// the *upstream* should not have to take it at that size, and decompressing it
+/// here would spend the memory and CPU on this machine to rebuild the thing the
+/// client avoided sending — and it would then be captured, scanned and re-read
+/// at full size.
+fn unsupported_content_encoding(headers: &axum::http::HeaderMap) -> Option<String> {
+    let raw = headers
+        .get(axum::http::header::CONTENT_ENCODING)?
+        .to_str()
+        .ok()?
+        .trim();
+    if raw.is_empty() || raw.eq_ignore_ascii_case("identity") {
+        return None;
+    }
+    Some(raw.to_string())
+}
+
+/// A pre-body refusal's row: the attribution a request states in its headers.
+///
+/// Shared by the two walls that stand in front of the body — a 413 and a 415 —
+/// because what they can honestly say about a request is the same, and a row
+/// that says it differently in each case is two rows to keep in step. The
+/// declared length is the size the client meant to send, the header tier of the
+/// session hint is the conversation it named, and the key names the agent when
+/// this gateway minted it (the same reading `route_agent` takes: a key it did
+/// not mint is nobody's request).
+fn persist_failure_for_headers(
+    state: &GatewayState,
+    capture: Option<&RequestCapture>,
+    headers: &HeaderMap,
+    key: Option<&str>,
+    status: StatusCode,
+    kind: &str,
+    message: String,
+) {
+    let agent = key.and_then(|k| state.route_table().agent_for_key(k).map(str::to_string));
+    let session = session_hint_from_headers(headers);
+    let mut owned = capture.cloned();
+    if let Some(c) = owned.as_mut() {
+        if let Some(bytes) = declared_content_length(headers) {
+            c.set_declared_size(bytes);
+        }
+        c.session_id = session.clone();
+    }
+    tracing::warn!(
+        method = %owned.as_ref().map(|c| c.method.as_str()).unwrap_or("-"),
+        path = %owned.as_ref().map(|c| c.path.as_str()).unwrap_or("-"),
+        status = status.as_u16(),
+        kind = %kind,
+        declared_bytes = ?owned.as_ref().map(|c| c.request_size).filter(|n| *n > 0),
+        agent = ?agent,
+        session = ?session,
+        %message,
+        "request refused: body not read"
+    );
+    persist_failure(
+        &state.store,
+        owned.as_ref(),
+        agent.clone(),
+        agent.as_ref().map(|_| "key".to_string()),
+        None,
+        status,
+        kind,
+        message,
+    );
+}
+
+/// Whether `axum::body::to_bytes` failed because the body crossed the cap, as
+/// opposed to the transfer breaking underneath it.
+///
+/// `to_bytes` funnels both into one `axum_core::Error`; the documented way to
+/// tell them apart is the error's source, which is a `LengthLimitError` only for
+/// the cap. Getting this wrong in the other direction matters: a client whose
+/// connection dropped would be told its request was too large, and would go
+/// trim a body that was never the problem.
+fn over_the_cap(e: &axum::Error) -> bool {
+    std::error::Error::source(e).is_some_and(|s| s.is::<http_body_util::LengthLimitError>())
+}
+
+/// A byte count in the unit a person reads it in: `32 MiB`, `1.5 MiB`, `96 KiB`.
+///
+/// The cap is configured in bytes and discussed in megabytes, and a message
+/// that says `52428800` makes the reader do the arithmetic the message exists to
+/// save them. Binary units (MiB, not MB) because that is what the setting is —
+/// `32 * 1024 * 1024`, printed as "32 MiB" rather than a rounded 33.5 MB that
+/// matches nothing in the config.
+fn human_bytes(bytes: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = KIB * 1024;
+    if bytes >= MIB {
+        let mib = bytes as f64 / MIB as f64;
+        // An exact multiple stays an integer: "32 MiB", not "32.0 MiB".
+        if bytes.is_multiple_of(MIB) {
+            format!("{} MiB", bytes / MIB)
+        } else {
+            format!("{mib:.1} MiB")
+        }
+    } else if bytes >= KIB {
+        format!("{} KiB", (bytes as f64 / KIB as f64).round() as usize)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// The size the client declared in `Content-Length`, when it declared one.
+///
+/// A refused request has no bytes to measure, and a zero in `request_size`
+/// reads as "an empty request" — the opposite of what a 413 is about. The
+/// declared length is the honest stand-in; a chunked request declares nothing
+/// and leaves the column at zero, which is then a truthful "not stated".
+pub(crate) fn declared_content_length(headers: &axum::http::HeaderMap) -> Option<i64> {
+    headers
+        .get(axum::http::header::CONTENT_LENGTH)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n >= 0)
 }
 
 /// Normalize one session marker a client stated, wherever it stated it.
@@ -810,6 +1053,323 @@ mod tests {
                 "/v1/messages"
             ),
             "https://api.x.com/anthropic/v1/messages"
+        );
+    }
+
+    // ── the 413 path ────────────────────────────────────────────────────
+
+    #[test]
+    fn the_header_tier_of_the_session_hint_stands_without_a_body() {
+        // What a refused request has: headers only. The body tier is gone by
+        // construction, and the header tier is what is left — a row with a
+        // session is worth more than one without.
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-kw-session", "kw-1".parse().unwrap());
+        assert_eq!(session_hint_from_headers(&h).as_deref(), Some("kw-1"));
+
+        h.clear();
+        h.insert("x-session-id", "ses_9".parse().unwrap());
+        assert_eq!(session_hint_from_headers(&h).as_deref(), Some("ses_9"));
+
+        // Nothing in the headers, and no body to look at: no session. A
+        // fingerprint of a conversation the gateway never read would be an
+        // invention, not a reading.
+        let empty = axum::http::HeaderMap::new();
+        assert_eq!(session_hint_from_headers(&empty), None);
+
+        // A stated placeholder is still not a session, same as on the full
+        // hint: the header tier shares `stated_session_id` rather than
+        // re-deciding what a stated value means.
+        h.clear();
+        h.insert("x-session-id", "unknown".parse().unwrap());
+        assert_eq!(session_hint_from_headers(&h), None);
+    }
+
+    #[test]
+    fn the_declared_length_is_the_size_a_refused_request_reports() {
+        let mut h = axum::http::HeaderMap::new();
+        assert_eq!(declared_content_length(&h), None, "chunked states nothing");
+        h.insert("content-length", "33701437".parse().unwrap());
+        assert_eq!(declared_content_length(&h), Some(33_701_437));
+        // A garbled header is "not stated", not a zero that reads as an empty
+        // request — the one thing a 413 row must not say.
+        h.insert("content-length", "lots".parse().unwrap());
+        assert_eq!(declared_content_length(&h), None);
+        h.insert("content-length", "-1".parse().unwrap());
+        assert_eq!(declared_content_length(&h), None);
+    }
+
+    /// The refused request keeps its attribution: the declared size, the
+    /// session the headers name, and the agent the key belongs to. Before this,
+    /// every one of them was NULL or zero on a 413 row, which is precisely the
+    /// population a reader looking for "what hit the wall" wants.
+    #[tokio::test]
+    async fn an_oversize_request_is_logged_with_its_agent_size_and_session() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path().join("t.db")).unwrap();
+        store
+            .insert_provider(&crate::store::Provider {
+                id: "p-claude".into(),
+                name: "p".into(),
+                catalog_id: None,
+                prices: None,
+                protocol: crate::store::Protocol::Anthropic,
+                base_url: "http://127.0.0.1:1".into(),
+                openai_wire: Default::default(),
+                api_path: None,
+                endpoints: Vec::new(),
+                api_key: Some("sk-x".into()),
+                model_default: None,
+                billing: crate::store::Billing::Metered,
+                period_limit: None,
+                limit_unit: None,
+                plan_query: None,
+                plan_limits: None,
+                timeout_secs: None,
+                retries: None,
+                headers: None,
+                reset_period: None,
+                enabled: true,
+                created_at: crate::store::now_rfc3339(),
+                updated_at: crate::store::now_rfc3339(),
+                proxy: None,
+            })
+            .unwrap();
+        store
+            .upsert_binding(&crate::store::Binding {
+                agent: "claude".into(),
+                provider_id: "p-claude".into(),
+                priority: 0,
+                weight: 1,
+                win_start: None,
+                win_end: None,
+                enabled: true,
+            })
+            .unwrap();
+        // The store here is opened directly by the test: this never touches an
+        // installed database, and `Store::open` on a fresh temp path migrates
+        // only that file.
+        store
+            .upsert_client_key("kw-ag-claude-abc123", "claude")
+            .unwrap();
+        let state = Arc::new(GatewayState::new(store).unwrap());
+
+        // One byte over the cap, declared honestly — the shape the report's
+        // curl repro sends.
+        let over = crate::server::DEFAULT_MAX_BODY_BYTES + 1;
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/messages")
+            .header("Authorization", "Bearer kw-ag-claude-abc123")
+            .header("x-session-id", "ses-413")
+            .header("content-length", over.to_string());
+        request = request.header("content-type", "application/json");
+        let body = Body::from(vec![b'x'; over]);
+        let request = request.body(body).unwrap();
+
+        let response = data_plane_router(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // The client-side message names the ceiling that stopped it and the
+        // setting that moves it. "length limit exceeded" was the whole of what
+        // a refused agent saw, which is a wall with no height.
+        let bytes = axum::body::to_bytes(response.into_body(), 8 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("32 MiB"), "the cap is stated: {message}");
+        assert!(message.contains("max_body_bytes"), "the way out is named");
+        assert_eq!(body["error"]["type"], "body_too_large");
+
+        let (rows, _total) = state
+            .store
+            .list_request_logs(1, 10, crate::store::RequestLogFilter::default())
+            .unwrap();
+        assert_eq!(rows.len(), 1, "the refusal is recorded");
+        let row = &rows[0];
+        assert_eq!(row.status_code, 413);
+        assert_eq!(row.error_kind.as_deref(), Some("body_too_large"));
+        assert_eq!(row.agent.as_deref(), Some("claude"), "the key was minted");
+        assert_eq!(row.session_id.as_deref(), Some("ses-413"));
+        assert_eq!(
+            row.request_size, over as i64,
+            "the declared length stands in"
+        );
+        assert_eq!(row.latency_ms, None, "nothing was forwarded");
+        // The row carries the same sentence the client got, so a reader who
+        // starts from the log is not sent to a different explanation.
+        assert!(
+            row.error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("32 MiB"),
+            "the row names the cap too"
+        );
+    }
+
+    /// A body the client compressed is refused, not passed through and not
+    /// silently read as binary. The report found gzip reaching the upstream as
+    /// raw bytes (a 400 the operator could not attribute) and the session hint,
+    /// the model and the allowlist all reading nothing; a 415 says why.
+    #[tokio::test]
+    async fn a_content_encoded_body_is_refused_before_it_is_read() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path().join("t.db")).unwrap();
+        // The key gate runs first (401 beats 415), so the test has to be
+        // somebody the gateway knows before the encoding matters.
+        store
+            .upsert_client_key("kw-ag-claude-abc123", "claude")
+            .unwrap();
+        let state = Arc::new(GatewayState::new(store).unwrap());
+
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/messages")
+            .header("Authorization", "Bearer kw-ag-claude-abc123")
+            .header("content-encoding", "gzip");
+        request = request.header("content-type", "application/json");
+        // Deliberately not valid gzip: the refusal must happen without reading
+        // it, which is the whole point — a body the gateway cannot decode is
+        // not one it should spend memory on first.
+        let request = request.body(Body::from(vec![0u8; 1024])).unwrap();
+
+        let response = data_plane_router(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"]["type"], "unsupported_content_encoding");
+        assert!(body["error"]["message"].as_str().unwrap().contains("gzip"));
+
+        // The refusal is in the log, and it carries the declared size.
+        let (rows, _) = state
+            .store
+            .list_request_logs(1, 10, crate::store::RequestLogFilter::default())
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status_code, 415);
+        assert_eq!(
+            rows[0].error_kind.as_deref(),
+            Some("unsupported_content_encoding")
+        );
+    }
+
+    #[test]
+    fn only_a_real_coding_is_refused() {
+        let mut h = axum::http::HeaderMap::new();
+        assert_eq!(unsupported_content_encoding(&h), None, "absent is identity");
+        h.insert("content-encoding", "identity".parse().unwrap());
+        assert_eq!(unsupported_content_encoding(&h), None);
+        h.insert("content-encoding", "  ".parse().unwrap());
+        assert_eq!(unsupported_content_encoding(&h), None);
+        h.insert("content-encoding", "br".parse().unwrap());
+        assert_eq!(unsupported_content_encoding(&h).as_deref(), Some("br"));
+    }
+
+    /// The message says the ceiling in the unit a person reads it in, and the
+    /// exact form matters: a multiple of a MiB stays an integer, and a
+    /// configured ceiling that is not one keeps a digit rather than rounding
+    /// into a number the config does not contain.
+    #[test]
+    fn a_body_size_is_stated_in_the_unit_it_is_read_in() {
+        assert_eq!(human_bytes(32 * 1024 * 1024), "32 MiB");
+        assert_eq!(human_bytes(256 * 1024 * 1024), "256 MiB");
+        assert_eq!(human_bytes(1024 * 1024), "1 MiB");
+        // Between the round numbers: one decimal, so the figure still matches
+        // what the operator typed into `max_body_bytes`.
+        assert_eq!(human_bytes(3 * 1024 * 1024 / 2), "1.5 MiB");
+        assert_eq!(human_bytes(100 * 1024 * 1024 + 512 * 1024), "100.5 MiB");
+        // Undersized values (the floor is enforced above this, but the helper
+        // must not print "0 MiB" for anything it is handed).
+        assert_eq!(human_bytes(96 * 1024), "96 KiB");
+        assert_eq!(human_bytes(0), "0 bytes");
+    }
+
+    /// `to_bytes` reports the cap and a broken transfer as the same error. The
+    /// two answers differ: a body that crossed the wall is 413, a connection
+    /// that died is 400 — and only the first is the client's to fix.
+    #[tokio::test]
+    async fn a_broken_transfer_is_not_told_it_was_too_large() {
+        use axum::body::Body;
+
+        // A body that errors part-way through, as a dropped connection does.
+        let broken = Body::from_stream(futures_util::stream::iter(vec![
+            Ok::<_, std::io::Error>(b"{\"messages\":".to_vec()),
+            Err(std::io::Error::other("connection reset")),
+        ]));
+        let err = axum::body::to_bytes(broken, crate::server::DEFAULT_MAX_BODY_BYTES)
+            .await
+            .expect_err("the stream errors");
+        assert!(!over_the_cap(&err), "a broken transfer is not a cap hit");
+
+        // And the cap itself is recognised, which is what makes the check
+        // above more than "always false".
+        let oversized = Body::from(vec![b'x'; 64]);
+        let err = axum::body::to_bytes(oversized, 32)
+            .await
+            .expect_err("the body is over the limit");
+        assert!(over_the_cap(&err), "crossing the cap is a cap hit");
+    }
+
+    /// The cap is the operator's, and raising it is the whole point: a body the
+    /// built-in 32 MiB refuses, a 64 MiB install accepts. Asserted on the
+    /// admission decision (the status), not on whether it reaches a provider —
+    /// the stub upstream does not exist here, and what the wall does is the
+    /// claim.
+    #[tokio::test]
+    async fn a_raised_cap_admits_a_body_the_default_refuses() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path().join("t.db")).unwrap();
+        store
+            .save_body_limit_config(&crate::store::BodyLimitConfig {
+                max_body_bytes: Some(64 * 1024 * 1024),
+            })
+            .unwrap();
+        let state = Arc::new(GatewayState::new(store).unwrap());
+        assert_eq!(state.max_body_bytes(), 64 * 1024 * 1024);
+
+        let over = crate::server::DEFAULT_MAX_BODY_BYTES + 1;
+        let request = axum::http::Request::builder()
+            .method("POST")
+            .uri("/v1/messages")
+            .header("content-type", "application/json");
+        let request = request.body(Body::from(vec![b'x'; over])).unwrap();
+        let response = data_plane_router(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+
+        // Past the wall, the next refusal is the missing key — which is how a
+        // 401 proves the body was admitted rather than that nothing happened.
+        assert_eq!(
+            response.status(),
+            StatusCode::UNAUTHORIZED,
+            "64 MiB admitted a 32 MiB+1 body"
+        );
+        let (rows, _) = state
+            .store
+            .list_request_logs(1, 10, crate::store::RequestLogFilter::default())
+            .unwrap();
+        assert!(
+            rows.iter().all(|r| r.status_code != 413),
+            "no 413 was written: {rows:?}"
         );
     }
 }

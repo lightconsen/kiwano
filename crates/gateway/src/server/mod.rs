@@ -33,9 +33,15 @@ use crate::store::{
     CompatShimConfig, DlpConfig, DlpMode, LogConfig, Protocol, Store, StreamTimeouts,
 };
 
-/// Max inbound body size forwarded to upstreams (32 MiB is generous for
-/// long-context agent payloads).
-pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// The built-in max inbound body size — the default an install that configures
+/// nothing gets. See [`crate::store::BodyLimitConfig`]: the cap in force is the
+/// configured value, floored, or this.
+///
+/// The meter scans as far as the cap's *ceiling*
+/// ([`crate::meter::MAX_SCAN_BYTES`]), not as far as this, so a body the gateway
+/// accepted at any configured cap is always a body it can meter. This constant
+/// is only the value an unconfigured install gets.
+pub const DEFAULT_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
 /// Shared gateway state for both planes.
 /// The data plane's conventional port, and the one a state that never serves
@@ -82,6 +88,9 @@ pub struct GatewayState {
     /// startup, re-read on `/reload`. Governance only — `Alert` adds a note to
     /// the request log and never touches the request itself.
     dlp_cfg: RwLock<DlpConfig>,
+    /// How large an inbound body may be before the data plane refuses it with
+    /// 413. Same lifecycle as the rest: read at startup, re-read on `/reload`.
+    body_limit: RwLock<crate::store::BodyLimitConfig>,
     /// Model price table, built from the GUI-seeded `model_pricing` mirror and
     /// consulted at usage-record time to cost every metered request.
     pub(crate) pricing: RwLock<kiwano_adapters::model_pricing::PricingTable>,
@@ -271,6 +280,7 @@ impl GatewayState {
         let shim_cfg = store.load_compat_shim_config().unwrap_or_default();
         let stream_cfg = store.load_stream_timeouts().unwrap_or_default();
         let dlp_cfg = store.load_dlp_config().unwrap_or_default();
+        let body_limit = store.load_body_limit_config().unwrap_or_default();
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(300))
@@ -308,6 +318,7 @@ impl GatewayState {
             redactor: RwLock::new(Arc::new(redactor)),
             stream_cfg: RwLock::new(stream_cfg),
             dlp_cfg: RwLock::new(dlp_cfg),
+            body_limit: RwLock::new(body_limit),
             pricing: RwLock::new(pricing),
             declared: RwLock::new(declared),
             limits: RwLock::new(Arc::new(limits)),
@@ -426,6 +437,15 @@ impl GatewayState {
         self.dlp_cfg.read().expect("dlp config lock poisoned").mode
     }
 
+    /// The largest body the data plane will read right now (cheap: the config
+    /// is Copy and the floor is applied on read).
+    pub fn max_body_bytes(&self) -> usize {
+        self.body_limit
+            .read()
+            .expect("body limit lock poisoned")
+            .effective()
+    }
+
     /// Next index into a provider's key pool (round-robin, spec §4.1 P1).
     /// Pools of size <= 1 always answer 0 and never touch the map.
     pub fn next_key_index(&self, provider_id: &str, pool_len: usize) -> usize {
@@ -489,6 +509,9 @@ impl GatewayState {
         }
         if let Ok(cfg) = self.store.load_dlp_config() {
             *self.dlp_cfg.write().expect("dlp config lock poisoned") = cfg;
+        }
+        if let Ok(cfg) = self.store.load_body_limit_config() {
+            *self.body_limit.write().expect("body limit lock poisoned") = cfg;
         }
         // Rebuild prices too: the GUI re-seeds the mirror after a Hub refresh
         // and then reloads, which is how a price update takes effect — and this

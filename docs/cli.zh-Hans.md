@@ -435,6 +435,24 @@ kiwano catalog currency
 `settings set` 的值只要能解析成 JSON 就会按 JSON 解析,所以
 `--key cost_alert=false` 是布尔值,`--key log_retention_days=30` 是数字。
 
+两个请求体上限很容易混,而它们不是同一个:
+
+- **请求接纳**(`max_body_bytes`,App 的 Settings 里叫「Request admission」)是网关愿意
+  收下的最大入站请求。默认 **32 MiB**;其它值会被夹在 1 MiB 与 256 MiB 之间,`0` 表示
+  默认值。越过它的请求在**读体时**就以 **413** 拒绝——不解析路由,也不转发——这次拒绝
+  会带着它携带的 agent、session 与大小写进请求日志,所以客户端的 "413 Payload Too
+  Large" 有一个看得见的原因。客户端和日志拿到的都是**上限本身**(「over this gateway's
+  32 MiB admission limit」)和改它的那个设置项,而不是一句光秃秃的 "length limit
+  exceeded"。传输中途断掉的请求体是 **400** 而不是 413:只有真的越过上限的体才按「太大」
+  拒绝。调高这个上限要付出内存:请求体是整段缓冲的,因为它在离开之前要被计量和修复。
+- **报文体上限**(`log_max_body_bytes`)限制的是**存多少**,不是收多少:超过它的报文被
+  截断保存。`0` 表示每个字节都存。
+
+请求体带压缩(`Content-Encoding: gzip`、`br` 等)的请求以 **415** 拒绝。Kiwano 自己读
+请求体——为了计量,也为了核对 client key 的 model 白名单——而它没有请求侧解压器,所以压
+缩过的报文会被按它根本没解析过的字节去计量和白名单检查。Agent 不会压缩请求体;这样做
+的客户端不在这个网关能讲的协议之内。
+
 `config export --include-keys` 会写出正在使用的凭证,因此该文件以仅限属主
 (`0600`)的方式创建。不带该标志的 `config export` 可以放心放进版本控制;两者
 都能经由 `config import` 往返,导入时按名称和端点合并,而不是覆盖。

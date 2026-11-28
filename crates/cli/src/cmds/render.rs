@@ -169,6 +169,17 @@ pub(crate) fn render_settings(settings: &vm::SettingsVm) -> String {
         settings.log_retention_days,
         if settings.cost_alert { "on" } else { "off" }
     ));
+    // The admission cap is the one number a failing agent is usually about —
+    // an image-heavy client that hits it sees a bare 413 whose cause is here —
+    // so it is in the summary rather than only in `--json`.
+    out.push_str(&format!(
+        "\nrequest admission {}",
+        if settings.max_body_bytes == 0 {
+            "default (32 MB)".to_string()
+        } else {
+            format!("{} MB", settings.max_body_bytes as u64 / (1024 * 1024))
+        }
+    ));
     out.push_str(&format!(
         "\nauto failover {} · auto check update {}",
         if settings.auto_failover { "on" } else { "off" },

@@ -33,19 +33,21 @@ use crate::store::Protocol;
 /// Bound on the payload a scanner will look at.
 ///
 /// This does not decide how much memory the gateway will spend on a body — that
-/// is decided where the body is read, `server::MAX_BODY_BYTES` for an inbound
-/// request (32 MiB) and `forward::MAX_UPSTREAM_BODY_BYTES` for a response
-/// (16 MiB). It is set to the larger of the two so that nothing the gateway
-/// accepted is skipped, because a skipped body is not metered *at all*: the
-/// biggest requests are the ones whose cost used to go missing, and they are the
-/// expensive ones.
+/// is decided where the body is read: [`crate::server::GatewayState::max_body_bytes`]
+/// for an inbound request (32 MiB by default, and the operator's to raise) and
+/// `forward::MAX_UPSTREAM_BODY_BYTES` for a response (16 MiB). It is the largest
+/// inbound cap the gateway will serve, so that nothing it accepted is skipped: a
+/// skipped body is not metered *at all*, and the biggest requests are the ones
+/// whose cost used to go missing — and they are the expensive ones.
 ///
 /// It used to be 2 MiB, chosen when scanning meant building a `serde_json::Value`
 /// of the whole document — several times the body size in allocations. The scans
 /// below now read only the fields they want ([`UsageEnvelope`], [`ModelEnvelope`])
 /// and let serde consume the rest without materializing it, so the ceiling no
-/// longer has to be about memory.
-const MAX_SCAN_BYTES: usize = crate::server::MAX_BODY_BYTES;
+/// longer has to be about memory. It tracks the cap's ceiling
+/// ([`crate::store::BodyLimitConfig::CEILING_BYTES`]) rather than the default,
+/// so raising the cap cannot silently stop the largest bodies from being metered.
+const MAX_SCAN_BYTES: usize = crate::store::BodyLimitConfig::CEILING_BYTES;
 
 /// The part of a response the meter reads. Everything else — the messages, the
 /// completion, a 16 MiB tool result — is consumed by serde and dropped on the

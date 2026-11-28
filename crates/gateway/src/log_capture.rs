@@ -560,6 +560,17 @@ impl RequestCapture {
         self.truncated = truncated;
         self.request_body = Some(text);
     }
+
+    /// Record a size for a request whose body was never read.
+    ///
+    /// The one caller is the 413 path: the request was refused at the read, so
+    /// there are no bytes to measure and no turn count to take. What the client
+    /// declared in `Content-Length` is still the size it meant to send, and a
+    /// row that says so is a row a reader can act on — a zero reads as "empty
+    /// request", which is the opposite of the problem.
+    pub fn set_declared_size(&mut self, declared: i64) {
+        self.request_size = declared;
+    }
 }
 
 /// How many assistant turns a request's conversation has had, counted from

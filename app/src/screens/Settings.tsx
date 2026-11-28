@@ -68,6 +68,13 @@ const RETENTION_CHOICES = [0, 7, 30, 90];
 /// bytes because that is the unit the cap is applied in.
 const BODY_CAP_CHOICES = [0, 1, 4, 16, 64].map((mb) => mb * 1024 * 1024);
 
+/// Admission choices, in bytes. 0 keeps the built-in 32 MiB. The list starts
+/// at the gateway's floor (1 MiB) because a smaller cap is refused upward, and
+/// stops at its ceiling, which is also the bound the meter scans at: a body the
+/// gateway accepts must be one it can price. The default is deliberately in the
+/// list so an install that changes nothing can see what it has.
+const ADMISSION_CHOICES = [0, 32, 64, 128, 256].map((mb) => mb * 1024 * 1024);
+
 /** The credential detector's answers, exactly as `DlpMode` spells them on the
     Rust side — the string travels through `update_settings` into the blob the
     gateway reads, so the two spellings are one contract. A segmented control
@@ -79,8 +86,9 @@ const DLP_MODES = [
 ] as const;
 
 /** The same select again, over a body size. Its own control rather than a
-    third copy of the pattern: the unit, the list and the wording of "off" all
-    differ, and only the shape is shared. */
+    second copy of [`AdmissionSelect`]: the two differ in what "0" means. Here
+    it is "no capture limit"; at admission it is "the built-in default", because
+    admission always has a limit — the question is only how high. */
 function BodyCapSelect({
   label,
   bytes,
@@ -96,6 +104,48 @@ function BodyCapSelect({
     : [...BODY_CAP_CHOICES, bytes].sort((a, b) => a - b);
   const name = (b: number) =>
     b === 0 ? t("settings.noLimit") : t("settings.mb", { count: Math.round(b / (1024 * 1024)) });
+  return (
+    <Select value={String(bytes)} onValueChange={(v) => onChange(Number(v))}>
+      <SelectTrigger
+        size="sm"
+        aria-label={label}
+        className="h-7 w-[130px] bg-surface2 text-[11.5px] dark:bg-surface2"
+      >
+        <SelectValue>{(v) => name(Number(v ?? bytes))}</SelectValue>
+      </SelectTrigger>
+      <SelectContent>
+        {choices.map((c) => (
+          <SelectItem key={c} value={String(c)}>
+            {name(c)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+/** The admission cap: how large a request body the gateway will read at all.
+    Distinct from [`BodyCapSelect`] — that one truncates what the log *keeps*,
+    this one refuses the request (413) before it is forwarded — and the wording
+    says so, because the two numbers sit beside each other and a reader would
+    otherwise assume the smaller one governs. */
+function AdmissionSelect({
+  label,
+  bytes,
+  onChange,
+}: {
+  label: string;
+  bytes: number;
+  onChange: (v: number) => void;
+}) {
+  const t = useT();
+  const choices = ADMISSION_CHOICES.includes(bytes)
+    ? ADMISSION_CHOICES
+    : [...ADMISSION_CHOICES, bytes].sort((a, b) => a - b);
+  const name = (b: number) =>
+    b === 0
+      ? t("settings.admissionDefault", { count: 32 })
+      : t("settings.mb", { count: Math.round(b / (1024 * 1024)) });
   return (
     <Select value={String(bytes)} onValueChange={(v) => onChange(Number(v))}>
       <SelectTrigger
@@ -469,6 +519,17 @@ export default function Settings() {
               label={t("settings.logBodyCap")}
               bytes={s.log_max_body_bytes ?? 0}
               onChange={(v) => patch({ log_max_body_bytes: v })}
+            />
+          </Row>
+          {/* The wall in front of the log cap: a body over this is refused
+              with 413 and never recorded beyond its headers. Beside the
+              capture cap because they are the same question asked twice — what
+              reaches the gateway, and what of it is kept. */}
+          <Row label={t("settings.bodyAdmission")} note={t("settings.bodyAdmissionNote")}>
+            <AdmissionSelect
+              label={t("settings.bodyAdmission")}
+              bytes={s.max_body_bytes ?? 0}
+              onChange={(v) => patch({ max_body_bytes: v })}
             />
           </Row>
           {/* What the two knobs above cost. Read when the page loads rather

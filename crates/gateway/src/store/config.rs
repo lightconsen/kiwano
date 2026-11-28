@@ -132,6 +132,57 @@ impl StreamTimeouts {
 /// `gateway_settings` key holding the serialized `StreamTimeouts`.
 pub const STREAM_TIMEOUTS_KEY: &str = "streaming";
 
+/// The largest inbound request body the data plane will read
+/// (`gateway_settings` JSON blob, [`BODY_LIMIT_CONFIG_KEY`]).
+///
+/// This is the admission wall itself, not the capture cap beside it: a body
+/// over this is refused with 413 before anything else about the request is
+/// decided. It was a compile-time constant (32 MiB) until image-heavy agents —
+/// a terminal-bench task that reads seventy screenshots resends all of them as
+/// base64 on every turn — reached it while their context was still far from the
+/// model's window. The wall is real and necessary (the gateway buffers the body
+/// to meter it and to replay it upstream), but its height is the operator's
+/// call.
+///
+/// `None` is the default, which means the built-in 32 MiB. A value below the
+/// floor is raised to the floor rather than honoured: a gateway configured to
+/// accept almost nothing is a gateway whose agents all fail at once, and the
+/// up out of that is not discoverable from the client side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BodyLimitConfig {
+    /// The cap in bytes; `None`/`0` keeps the built-in default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<usize>,
+}
+
+impl BodyLimitConfig {
+    /// The smallest cap this will serve. A request under a megabyte is not what
+    /// 413 is for, and an operator who typo'd `1024` for `102400` should not
+    /// lose every agent in the estate to it.
+    pub const FLOOR_BYTES: usize = 1024 * 1024;
+
+    /// The largest cap this will serve, and with it the bound the meter scans
+    /// at ([`crate::meter::MAX_SCAN_BYTES`]).
+    ///
+    /// The two numbers are one invariant: a body the gateway accepted must be a
+    /// body it can meter, or the biggest requests — the expensive ones — stop
+    /// being counted. So the cap's ceiling *is* the scan bound rather than a
+    /// second number to keep in step with it.
+    pub const CEILING_BYTES: usize = 256 * 1024 * 1024;
+
+    /// The cap in force: the configured value, held between the floor and the
+    /// ceiling, or the built-in default.
+    pub fn effective(&self) -> usize {
+        match self.max_body_bytes {
+            Some(n) if n > 0 => n.clamp(Self::FLOOR_BYTES, Self::CEILING_BYTES),
+            _ => crate::server::DEFAULT_MAX_BODY_BYTES,
+        }
+    }
+}
+
+/// `gateway_settings` key holding the serialized `BodyLimitConfig`.
+pub const BODY_LIMIT_CONFIG_KEY: &str = "body_limit";
+
 /// What the outbound credential detector does with what it finds.
 ///
 /// An enum rather than a bool because the third answer — block — is the obvious
@@ -267,6 +318,34 @@ impl Store {
         Ok(())
     }
 
+    /// The inbound body cap, same contract as the other blobs: written through
+    /// the settings patch, read at startup and on `/reload`.
+    pub fn load_body_limit_config(&self) -> Result<BodyLimitConfig> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM gateway_settings WHERE key = ?1",
+                params![BODY_LIMIT_CONFIG_KEY],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(match value {
+            Some(json) => serde_json::from_str(&json).unwrap_or_default(),
+            None => BodyLimitConfig::default(),
+        })
+    }
+
+    pub fn save_body_limit_config(&self, cfg: &BodyLimitConfig) -> Result<()> {
+        let conn = self.conn.lock().expect("store mutex poisoned");
+        let json = serde_json::to_string(cfg)?;
+        conn.execute(
+            "INSERT INTO gateway_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = ?2",
+            params![BODY_LIMIT_CONFIG_KEY, json],
+        )?;
+        Ok(())
+    }
+
     /// The DLP mode, same contract as the other blobs: the GUI writes it, the
     /// gateway reads it at startup and on `/reload`.
     pub fn load_dlp_config(&self) -> Result<DlpConfig> {
@@ -357,6 +436,71 @@ mod tests {
         .unwrap();
         drop(conn);
         assert_eq!(store.load_log_config().unwrap(), LogConfig::default());
+    }
+
+    #[test]
+    fn the_body_limit_roundtrips_and_is_held_between_its_bounds() {
+        let (_dir, store) = temp_store();
+        // Absent: the built-in 32 MiB.
+        assert_eq!(
+            store.load_body_limit_config().unwrap(),
+            BodyLimitConfig::default()
+        );
+        assert_eq!(
+            BodyLimitConfig::default().effective(),
+            crate::server::DEFAULT_MAX_BODY_BYTES
+        );
+
+        store
+            .save_body_limit_config(&BodyLimitConfig {
+                max_body_bytes: Some(96 * 1024 * 1024),
+            })
+            .unwrap();
+        assert_eq!(
+            store.load_body_limit_config().unwrap().effective(),
+            96 * 1024 * 1024
+        );
+
+        // Zero is "the default", not a zero-byte cap: a body over zero bytes is
+        // every body, and no client could send one.
+        assert_eq!(
+            BodyLimitConfig {
+                max_body_bytes: Some(0)
+            }
+            .effective(),
+            crate::server::DEFAULT_MAX_BODY_BYTES
+        );
+        // Below the floor is raised to it; a typo costs the operator a cap, not
+        // every agent in the estate.
+        assert_eq!(
+            BodyLimitConfig {
+                max_body_bytes: Some(1024)
+            }
+            .effective(),
+            BodyLimitConfig::FLOOR_BYTES
+        );
+        // Above the ceiling is held at it — and the ceiling is the meter's scan
+        // bound, so an accepted body is always a metered body.
+        assert_eq!(
+            BodyLimitConfig {
+                max_body_bytes: Some(1 << 40)
+            }
+            .effective(),
+            BodyLimitConfig::CEILING_BYTES
+        );
+
+        // Corrupt JSON falls back to the default rather than to a smaller cap.
+        let conn = store.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE gateway_settings SET value = 'not-json' WHERE key = ?1",
+            params![BODY_LIMIT_CONFIG_KEY],
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            store.load_body_limit_config().unwrap().effective(),
+            crate::server::DEFAULT_MAX_BODY_BYTES
+        );
     }
 
     #[test]

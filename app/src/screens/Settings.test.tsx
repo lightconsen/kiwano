@@ -68,6 +68,7 @@ function settingsWith(codexTakenOver: boolean): AppSettings {
     log_max_body_bytes: 0,
     stream_first_byte_secs: 120,
     stream_idle_secs: 120,
+    max_body_bytes: 0,
     cost_alert: true,
     preferred_currency: "CNY",
     auto_check_update: true,
@@ -219,6 +220,31 @@ describe("the request-log limits", () => {
     // control's job, and a row that sent "4" would cap every body at 4 bytes.
     await waitFor(() =>
       expect(apiMock.updateSettings).toHaveBeenCalledWith({ log_max_body_bytes: 4 * 1024 * 1024 }),
+    );
+  });
+
+  it("patches the admission cap, and reads its zero as the default rather than as no limit", async () => {
+    apiMock.getSettings.mockResolvedValue(settingsWith(true));
+    apiMock.updateSettings.mockResolvedValue({ ...settingsWith(true), max_body_bytes: 64 * 1024 * 1024 });
+    const user = userEvent.setup();
+    render(<Settings />);
+
+    // Zero is the built-in default here, not "unlimited": admission always has
+    // a limit, so the stored zero must not read as the body cap's "No limit"
+    // on the row above it.
+    expect(await screen.findByRole("combobox", { name: en.settings.bodyAdmission })).toHaveTextContent(
+      en.settings.admissionDefault.replace("{count}", "32"),
+    );
+
+    await user.click(screen.getByRole("combobox", { name: en.settings.bodyAdmission }));
+    await user.click(
+      await screen.findByRole("option", { name: en.settings.mb.replace("{count}", "64") }),
+    );
+
+    // Its own key: the two body rows share a control shape and differ only in
+    // which field they carry.
+    await waitFor(() =>
+      expect(apiMock.updateSettings).toHaveBeenCalledWith({ max_body_bytes: 64 * 1024 * 1024 }),
     );
   });
 

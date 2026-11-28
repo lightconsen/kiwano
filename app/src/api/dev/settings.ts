@@ -85,6 +85,7 @@ export const settings: AppSettings = {
   log_max_body_bytes: 0,
   stream_first_byte_secs: 120,
   stream_idle_secs: 120,
+  max_body_bytes: 0,
   cost_alert: true,
   preferred_currency: "CNY",
   auto_check_update: true,

@@ -1971,6 +1971,8 @@ fn settings_read_and_write_round_trip() {
             "log_retention_days=7",
             "--key",
             "log_max_body_bytes=1048576",
+            "--key",
+            "max_body_bytes=67108864",
         ],
     );
     assert_eq!(code, 0, "{err}");
@@ -1978,6 +1980,8 @@ fn settings_read_and_write_round_trip() {
     assert_eq!(after["cost_alert"], false);
     assert_eq!(after["log_retention_days"], 7);
     assert_eq!(after["log_max_body_bytes"], 1048576);
+    // Admission, not capture: the two body numbers move independently.
+    assert_eq!(after["max_body_bytes"], 67108864);
 
     // It persists, rather than only being echoed.
     let (_, out, _) = run_served(

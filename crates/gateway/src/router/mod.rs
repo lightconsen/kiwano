@@ -438,6 +438,43 @@ impl RouteTable {
     }
 }
 
+/// The key gate alone: who this request is, or the refusal, before any bytes
+/// of its body have been read.
+///
+/// The data plane calls this **ahead of the body read**, and the ordering is the
+/// point. A gateway that buffers the whole body first and only then asks who is
+/// calling will happily spend the per-request memory cap on an unauthenticated
+/// caller — thirty-two megabytes of somebody's upload, times however many
+/// sockets they open, since nothing here limits concurrency. The wall in front
+/// of the body ([`crate::store::BodyLimitConfig`]) is a *size* wall, not a
+/// *permission* wall, and putting the cheaper check first is free.
+///
+/// A registered key whose agent has no route is **not** refused here: that is
+/// the caller's own key, and whether it can be served is a question about the
+/// route table that the full resolution answers with a more specific error.
+/// Only "do we know this key at all" belongs in front of the body.
+pub fn authenticate_via_key<'t>(
+    table: &'t RouteTable,
+    placeholder_key: Option<&str>,
+) -> Result<&'t ClientKey> {
+    placeholder_key
+        .and_then(|k| table.client_for_key(k))
+        .ok_or_else(|| {
+            // The key itself is never logged: an agent pointed at the wrong
+            // port (or an operator pasting a real upstream key) would otherwise
+            // write a live credential into the gateway log.
+            tracing::warn!(
+                key_present = placeholder_key.is_some(),
+                "data-plane request refused: client key missing or unknown"
+            );
+            GatewayError::Unauthorized(if placeholder_key.is_some() {
+                "unknown API key".to_string()
+            } else {
+                "missing API key".to_string()
+            })
+        })
+}
+
 /// Attribute an inbound request to its agent by client key, or refuse it.
 ///
 /// The key is the *only* attribution source. A request that carries no key, or
@@ -471,22 +508,7 @@ fn route_agent<'t>(
     table: &'t RouteTable,
     placeholder_key: Option<&str>,
 ) -> Result<(&'t ClientKey, &'t AgentRoute)> {
-    let client = placeholder_key
-        .and_then(|k| table.client_for_key(k))
-        .ok_or_else(|| {
-            // The key itself is never logged: an agent pointed at the wrong
-            // port (or an operator pasting a real upstream key) would otherwise
-            // write a live credential into the gateway log.
-            tracing::warn!(
-                key_present = placeholder_key.is_some(),
-                "data-plane request refused: client key missing or unknown"
-            );
-            GatewayError::Unauthorized(if placeholder_key.is_some() {
-                "unknown API key".to_string()
-            } else {
-                "missing API key".to_string()
-            })
-        })?;
+    let client = authenticate_via_key(table, placeholder_key)?;
     let route = table
         .routes
         .get(&client.agent)

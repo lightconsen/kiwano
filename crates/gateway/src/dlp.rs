@@ -442,8 +442,11 @@ mod tests {
 /// bytes on the same path — measured within about a seventh of it, so this is a
 /// second consumer of work already being done rather than a second pass over the
 /// body. Both scale with the body, and the cap bounds both. The absolute figure
-/// is not small at the top of the range: a request near `MAX_BODY_BYTES` costs
+/// is not small at the top of the range: a request near the inbound cap costs
 /// seconds in the capture path today, and this adds its share of that.
+///
+/// *How* large the top of the range is the operator's call
+/// (`crate::store::BodyLimitConfig`), up to its ceiling.
 ///
 /// Deliberately no numbers here. Two runs of the test below on one machine
 /// differed by more than 5x under load, so an absolute in a comment would be

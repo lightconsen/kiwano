@@ -19,6 +19,50 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+### Added
+
+- **The inbound body cap is a setting, not a constant.** The data plane refused
+  any request over 32 MiB with a bare 413, and 32 MiB is not the model's window:
+  a terminal-bench task that reads seventy screenshots resends all of them as
+  base64 on every turn and crossed it while its context was still far from
+  full. The wall stays — the gateway buffers the body to meter it and replay it
+  upstream — but its height is now the operator's call: **Request admission** in
+  the app's Settings, `max_body_bytes` in `kiwano settings`, default 32 MiB,
+  held between 1 MiB and 256 MiB (`0` means the default). The meter's scan bound
+  is the cap's *ceiling* rather than the default, so a body accepted at any
+  configured cap is still a body that gets counted.
+- **A refused request now says what it was.** The 413 row used to be written
+  with a null agent, a null session and a size of zero — precisely the columns a
+  reader looks to find what hit the wall. It now carries the agent the client
+  key names, the session stated in a header, and the size the client declared in
+  `Content-Length`, and it logs a line with the cap in force. The message itself
+  names the ceiling — "over this gateway's 32 MiB admission limit" — and the
+  setting that moves it, where it used to say only `length limit exceeded`: a
+  wall with no height and no door.
+
+### Fixed
+
+- **An unknown client key is refused before its body is read.** The key gate ran
+  after the whole body had been buffered, and nothing limits how many requests
+  are in flight — so an unauthenticated caller could make the gateway hold its
+  per-request memory cap, times however many sockets it opened. The key is now
+  checked at the door (401) and the body read only for a caller that got past
+  it. What the key is *allowed* — its models, providers, budget — still needs
+  the body and is checked where it always was.
+- **A compressed request body is refused with 415 instead of passed through.**
+  `Content-Encoding: gzip`/`br` reached the upstream as raw bytes (a 400 nobody
+  could attribute) while the session hint, the model read, the compat shim and a
+  model allowlist all saw binary that parsed to nothing — a request metered as
+  nothing and allowed to skip an allowlist. There is no request-side
+  decompressor and adding one would rebuild on this machine exactly what the
+  client compressed; the honest answer is to name the problem. Agents do not
+  compress request bodies.
+- **A request whose transfer broke is 400, not 413.** `to_bytes` reports "crossed
+  the cap" and "the connection died" as the same error, so a client that dropped
+  mid-upload was told its body was too large — and would go trim a body that was
+  never the problem. The two are told apart at the source now, and only a body
+  that actually crossed the cap is refused as too large.
+
 ## [0.4.19] - 2026-11-27
 
 **The version where closing the window also closes the Dock icon.** A tray app

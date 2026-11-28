@@ -1470,7 +1470,8 @@ async fn update_settings_route(
         || patch.get("compat_shim").is_some()
         || patch.get("dlp_mode").is_some()
         || patch.get("stream_first_byte_secs").is_some()
-        || patch.get("stream_idle_secs").is_some();
+        || patch.get("stream_idle_secs").is_some()
+        || patch.get("max_body_bytes").is_some();
     match crate::api::settings::update_settings(&state.store, &patch) {
         Ok(()) => {
             if touches_gateway {

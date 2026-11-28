@@ -687,6 +687,10 @@ export interface AppSettings {
   stream_first_byte_secs: number;
   /** Abandon a stream that goes quiet mid-answer (0 = off) */
   stream_idle_secs: number;
+  /** Largest inbound request body the gateway accepts, in bytes (0 = the
+      built-in 32 MiB). Admission, not capture: over it is a 413 and the
+      request never reaches the upstream. */
+  max_body_bytes: number;
   /** Cost alert (spec §4.1 P1): system notification when usage reaches the per-period limit */
   cost_alert: boolean;
   /** Preferred display currency for costs (ISO code; converted via the Hub rates) */

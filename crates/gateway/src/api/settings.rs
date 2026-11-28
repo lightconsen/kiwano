@@ -133,6 +133,20 @@ pub fn update_settings(store: &Store, patch: &serde_json::Value) -> Result<(), A
         }
         store.save_stream_timeouts(&cfg).map_err(ApiError::failed)?;
     }
+    // The admission cap, same contract: one gateway_settings key the sidecar
+    // reads at startup and on /reload. Zero is how a patch says "the built-in
+    // default", the same reading `log_max_body_bytes` gives its zero.
+    if patch.get("max_body_bytes").is_some() {
+        let mut cfg = crate::store::BodyLimitConfig::default();
+        if let Some(v) = patch.get("max_body_bytes").and_then(|v| v.as_u64()) {
+            if let Ok(bytes) = usize::try_from(v) {
+                cfg.max_body_bytes = (bytes > 0).then_some(bytes);
+            }
+        }
+        store
+            .save_body_limit_config(&cfg)
+            .map_err(ApiError::failed)?;
+    }
     Ok(())
 }
 
@@ -201,6 +215,35 @@ mod tests {
         assert_eq!(
             store.gateway_setting("tz_offset_minutes").as_deref(),
             Some("120")
+        );
+    }
+
+    /// The admission cap's zero is "the default", and the patch is where that
+    /// reading is applied — a `Some(0)` reaching the config would be a cap no
+    /// request can pass. It also has to be *reachable*: the sidecar only
+    /// re-reads on `/reload`, which `touches_gateway` decides.
+    #[test]
+    fn the_admission_cap_moves_and_zero_means_the_default() {
+        let store = Store::open_in_memory().unwrap();
+
+        update_settings(&store, &serde_json::json!({ "max_body_bytes": 0 })).unwrap();
+        assert_eq!(
+            store.load_body_limit_config().unwrap(),
+            crate::store::BodyLimitConfig::default()
+        );
+
+        update_settings(&store, &serde_json::json!({ "max_body_bytes": 67108864 })).unwrap();
+        assert_eq!(
+            store.load_body_limit_config().unwrap().effective(),
+            64 * 1024 * 1024
+        );
+
+        // Setting it back to zero returns the default rather than pinning the
+        // last value: the field is the whole config, not a delta.
+        update_settings(&store, &serde_json::json!({ "max_body_bytes": 0 })).unwrap();
+        assert_eq!(
+            store.load_body_limit_config().unwrap().effective(),
+            crate::server::DEFAULT_MAX_BODY_BYTES
         );
     }
 }

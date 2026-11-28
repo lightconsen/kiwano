@@ -2693,6 +2693,7 @@ dependencies = [
  "chrono",
  "futures-core",
  "futures-util",
+ "http-body-util",
  "kiwano-adapters",
  "kiwano-api",
  "log",

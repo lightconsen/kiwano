@@ -82,6 +82,11 @@ pub struct SettingsVm {
     /// abandons it (0 disables).
     #[serde(default = "default_stream_idle_secs")]
     pub stream_idle_secs: u32,
+    /// The largest inbound request body the gateway will accept (mirrored into
+    /// gateway_settings); 0 keeps the built-in 32 MiB. This is admission, not
+    /// capture: a body over it is refused with 413 and never forwarded.
+    #[serde(default)]
+    pub max_body_bytes: u32,
     /// Cost-alert toggle (spec §4.1 P1): system notification when usage hits the per-period limit
     #[serde(default = "default_true")]
     pub cost_alert: bool,
@@ -199,6 +204,7 @@ impl Default for SettingsVm {
             log_max_body_bytes: 0,
             stream_first_byte_secs: default_stream_first_byte_secs(),
             stream_idle_secs: default_stream_idle_secs(),
+            max_body_bytes: 0,
             cost_alert: true,
             hub_logged_in: false,
             hub_url: default_hub_url(),

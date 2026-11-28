@@ -36,6 +36,10 @@ export const settings = {
   logBodyCap: "Body size limit",
   logBodyCapNote: "Larger bodies are stored truncated. Also the memory one stream may hold.",
   noLimit: "No limit",
+  bodyAdmission: "Request admission",
+  bodyAdmissionNote:
+    "Larger request bodies are refused with 413 and never forwarded. Raising it costs memory for every request in flight",
+  admissionDefault: "Default ({count} MB)",
   mb: "{count} MB",
   database: "Database size",
   databaseNote: "The gateway's SQLite file on this disk, including its write-ahead log",

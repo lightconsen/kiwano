@@ -32,6 +32,10 @@ export const settings = {
   logBodyCap: "本文サイズの上限",
   logBodyCapNote: "これより大きい本文は切り詰めて保存されます。1つのストリームがメモリに保持できる量でもあります。",
   noLimit: "上限なし",
+  bodyAdmission: "受け付ける本文の上限",
+  bodyAdmissionNote:
+    "これより大きい本文は 413 で拒否され、転送されません。上げると同時進行の各リクエストが使うメモリが増えます",
+  admissionDefault: "既定（{count} MB）",
   mb: "{count} MB",
   database: "データベースサイズ",
   databaseNote: "ゲートウェイがこのマシンに持つ SQLite ファイル（書き込み前ログを含む）",

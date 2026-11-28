@@ -536,6 +536,31 @@ Values to `settings set` are parsed as JSON when they parse, so
 `--key cost_alert=false` is a boolean and `--key log_retention_days=30` a
 number.
 
+Two body limits are easy to confuse, and they are not the same one:
+
+- **Request admission** (`max_body_bytes`, "Request admission" in the app's
+  Settings) is the largest inbound request the gateway will accept. Default
+  **32 MiB**; any other value is held between 1 MiB and 256 MiB, and `0` means
+  the default. A request that crosses it is refused with **413** while its body
+  is being read — no route is resolved and nothing is forwarded — and the
+  refusal is written to the request log with the agent, session and size it
+  carried, so a client's "413 Payload Too Large" has a visible cause. Both the
+  client and the log get the ceiling itself ("over this gateway's 32 MiB
+  admission limit") and the setting that moves it, rather than a bare "length
+  limit exceeded". A body whose transfer breaks part-way is **400**, not 413:
+  only a body that actually crossed the cap is refused as too large. Raising
+  the cap costs memory for every request in flight, because the body is
+  buffered whole so it can be metered and repaired before it leaves.
+- **Body size limit** (`log_max_body_bytes`) caps what is *stored*, not what is
+  accepted: a body over it is kept truncated. `0` stores every byte.
+
+A request whose body is compressed (`Content-Encoding: gzip`, `br`, …) is
+refused with **415**. Kiwano reads request bodies itself — to meter them and to
+check a client key's model allowlist — and it has no request-side decompressor,
+so a compressed body would be metered and allowlisted against bytes it never
+parsed. Agents do not compress request bodies; a client that does is outside
+what this gateway speaks.
+
 `config export --include-keys` writes live credentials and the file is created
 owner-only (`0600`) for that reason. `config export` without the flag is safe to
 keep in version control; the two round-trip through `config import`, which

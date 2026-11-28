@@ -434,6 +434,25 @@ kiwano catalog currency
 `settings set` 的值若能以 JSON 解析就會如此解析,所以
 `--key cost_alert=false` 是布林值,`--key log_retention_days=30` 是數字。
 
+兩個請求主體上限很容易混淆,而它們並不是同一個:
+
+- **請求接納**(`max_body_bytes`,App 的 Settings 裡叫「Request admission」)是閘道願意
+  收下的最大入站請求。預設 **32 MiB**;其它值會被夾在 1 MiB 與 256 MiB 之間,`0` 表示
+  預設值。超過它的請求在**讀取主體時**就以 **413** 拒絕——不解析路由,也不轉發——這次
+  拒絕會帶著它攜帶的 agent、session 與大小寫進請求日誌,所以用戶端的 "413 Payload Too
+  Large" 有一個看得見的原因。用戶端與日誌拿到的都是**上限本身**(「over this gateway's
+  32 MiB admission limit」)和改它的那個設定項,而不是一句光禿禿的 "length limit
+  exceeded"。傳輸中途斷掉的請求主體是 **400** 而不是 413:只有真的越過上限的主體才按
+  「太大」拒絕。調高這個上限要付出記憶體:請求主體是整段緩衝的,因為它在離開之前要被
+  計量與修復。
+- **主體大小上限**(`log_max_body_bytes`)限制的是**存多少**,不是收多少:超過它的主體
+  會被截斷保存。`0` 表示每個位元組都存。
+
+請求主體帶壓縮(`Content-Encoding: gzip`、`br` 等)的請求以 **415** 拒絕。Kiwano 自己
+讀請求主體——為了計量,也為了核對 client key 的 model 允許清單——而它沒有請求側的解壓
+器,所以壓縮過的主體會被按它根本沒解析過的位元組去計量與允許清單檢查。Agent 不會壓縮
+請求主體;這樣做的用戶端不在這個閘道能講的協定之內。
+
 `config export --include-keys` 會寫出使用中的憑證,因此該檔案以僅限擁有者
 (`0600`)建立。不帶該旗標的 `config export` 可安心放進版本控制;兩者都能
 經由 `config import` 往返,匯入時依名稱與端點合併,而不是覆寫。

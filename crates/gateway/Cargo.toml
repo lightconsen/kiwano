@@ -11,6 +11,12 @@ path = "src/lib.rs"
 
 [dependencies]
 axum = "0.8.9"
+# Named directly so the data plane can tell "the admission cap was hit" from
+# "the transfer broke": axum's `to_bytes` reports both as the same error, and
+# the documented way to separate them is a downcast to this crate's
+# `LengthLimitError`. Already in the tree under axum — this is an edge, not a
+# new dependency.
+http-body-util = "0.1"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }

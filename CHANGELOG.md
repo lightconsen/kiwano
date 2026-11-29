@@ -19,6 +19,22 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+## [0.4.21] - 2026-11-29
+
+**The version where the server learns to update itself.** The desktop app has
+had an updater since its first release; the machine with no app on it has had
+`curl … | sh` and nothing else. The installer's operation is now a command
+that is already on the box: it reads the release record, downloads this
+platform's bundle, holds it to the digest the release declares, and replaces
+`kiwano` and `kiwanod` beside itself. `--check` reports and installs nothing,
+`--dry-run` says what it would do, and `--version v0.4.19` installs a particular
+release even though it is not newer — the way back from a bad one.
+
+It stops at the binary replacement on purpose. Whether the gateway is a system
+unit, a user unit or a hand-started process is the machine's business, and the
+command prints the restart that applies rather than guessing and fighting
+`Restart=on-failure`.
+
 ### Added
 
 - **`kiwano upgrade` — the app's self-update, for a machine with no app.** The

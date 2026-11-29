@@ -307,7 +307,6 @@ kiwano providers add --name N --endpoint URL [--key K] [--protocol P]
 kiwano providers edit &lt;ID&gt; [any of the above]
 kiwano providers use &lt;ID&gt; --agent AGENT      switch an agent, forcing single strategy
 kiwano providers enable &lt;ID&gt;                 make it the current route, keeping the strategy
-kiwano providers reset-circuit &lt;ID&gt;          close its breaker for every agent routed to it
 kiwano providers remove &lt;ID&gt;
 kiwano providers quota &lt;ID&gt; [--force]        plan quota windows
 kiwano providers price &lt;ID&gt; --model M --input X --output Y
@@ -346,12 +345,6 @@ kiwano providers probe latency|endpoint|models
 <p><code>--plan-limit-*</code> はプロバイダーがプランでない限り拒否されます（基盤の層が値をおとなしく
 捨ててしまうためですし、何もしないフラグは拒否するフラグより悪いからです）。
 <code>--plan-query</code> があって初めて <code>providers quota</code> は何かを問い合わせられます。</p>
-<p><code>providers reset-circuit</code> は、プロバイダーについて何も変えない唯一のプロバイダー
-コマンドです。ブレーカーは稼働中のデーモンのメモリにあり（4 回連続の失敗で、その
-エージェントへの経路が 1 分間閉じます）、直したばかりのキーやプロキシも、その 1 分が
-過ぎるまでは拒否され続けます。このコマンドはプロバイダーが持つブレーカーをすべて
-閉じ、実際に遮断されていたエージェントを表示します — それは設定の編集では分からない
-部分です。</p>
 <p><code>--unit</code> は <code>--limit</code> が何を数えるかを示します。<code>requests</code>、<code>wan_tokens</code>、または Hub が
 レートを公表している通貨です。最後のものは保存されるのではなく検査されます。知らない
 通貨を渡すと、知っている通貨を挙げて終了コード 2 で終わります。上限は他の通貨で
@@ -581,6 +574,24 @@ kiwano logs dir
 だけ <code>--mark-notified</code> を渡してください。</p>
 <p><code>logs clear</code> は <code>--yes</code> を必要とします。アプリはダイアログで確認し、TTY の無いシェルでは
 フラグがその相当物です。</p>
+<h3 id="section-12">データベースファイル</h3>
+<pre><code>kiwano db stats
+kiwano db vacuum [--dry-run]
+</code></pre>
+<p><code>db stats</code> は使用量を四つに分けて報告します。ディスク上のファイルサイズ、実際に
+使われている量、空いている量(削除やクリアで解放され、再利用のために残っている
+ページ)、そして捕捉したリクエスト本体のサイズです。他の読み取りと同じく管理平面を
+経由します。CLI はデーモンのデータベースを決して直接開かないため、ゲートウェイが
+動いているときだけ答えます。</p>
+<p><code>db vacuum</code> は使用中のページだけを含むようにファイルを書き直します。排他ロックが
+必要なので、<strong>先にゲートウェイを停止する必要があります</strong>。デーモンに問い合わせて
+確認し、そのまま書き換えるのではなく、実行すべきコマンドを示して断ります。
+<code>--dry-run</code> は実行せずに、どれだけ取り戻せるかだけを報告します。</p>
+<p>ファイルを占める主役はリクエスト本体で、重複排除して保存されます。チャット
+クライアントは毎ターン会話全体を送り直すため、各ターンはチャンクに分割され、
+重複するチャンクは一度だけ保存されます。この変更より前に書かれたデータベースは、
+アップグレード後の初回起動時にバックグラウンドで自身を変換します。<code>db stats</code> は
+処理すべき行がなくなるまで変換の進み具合を報告し続けます。</p>
 <h3 id="設定-構成">設定・構成・カタログ</h3>
 <pre><code>kiwano settings get
 kiwano settings set --key KEY=VALUE [--key ...] [--patch JSON]
@@ -595,6 +606,28 @@ kiwano catalog currency
 </code></pre>
 <p><code>settings set</code> への値は、パースできるときは JSON としてパースされます。したがって
 <code>--key cost_alert=false</code> はブール値、<code>--key log_retention_days=30</code> は数値になります。</p>
+<p>リクエスト本文の上限は 2 つあり、混同しやすいのですが同じものではありません。</p>
+<ul>
+<li><strong>リクエスト接納</strong>(<code>max_body_bytes</code>、アプリの Settings では「Request admission」)は、
+ゲートウェイが受け取る最大の受信リクエストです。既定は <strong>32 MiB</strong> で、それ以外の値は
+1 MiB から 256 MiB の間に収められ、<code>0</code> は既定値を意味します。これを超えるリクエスト
+は<strong>本文を読む間に</strong> <strong>413</strong> で拒否され——ルート解決も転送も行われません——その拒否は
+運んできた agent、session、サイズとともにリクエストログに残ります。クライアントの
+&quot;413 Payload Too Large&quot; には、こうして目に見える原因がつきます。クライアントにもログ
+にも<strong>上限そのもの</strong>（「over this gateway&#39;s 32 MiB admission limit」）と、それを
+動かす設定項目が返ります。裸の &quot;length limit exceeded&quot; では、壁の高さも動かし方も
+分かりません。転送が途中で切れた本文は <strong>413 ではなく 400</strong> です——「大きすぎる」と
+拒否するのは、本当に上限を越えた本文だけです。上限を上げるとリクエストごとにメモリを
+使います。本文は計量と修復のために丸ごとバッファされるからです。</li>
+<li><strong>本文サイズ上限</strong>(<code>log_max_body_bytes</code>)は<strong>いくつ受け取るか</strong>ではなく<strong>いくつ保存
+するか</strong>の上限です。超えた本文は切り詰めて保存されます。<code>0</code> は全バイトを保存します。</li>
+</ul>
+<p>本文が圧縮されている(<code>Content-Encoding: gzip</code>、<code>br</code> など)リクエストは <strong>415</strong> で
+拒否されます。Kiwano は本文を自分で読みます——計量のため、そして client key の model
+許可リストを照合するためです——が、リクエスト側の伸張処理を持ちません。したがって圧縮
+された本文は、一度もパースしていないバイト列で計量され許可リストに照合されることに
+なります。Agent はリクエスト本文を圧縮しません。そうするクライアントは、このゲート
+ウェイが話す範囲の外です。</p>
 <p><code>config export --include-keys</code> は有効なクレデンシャルを書き出すため、ファイルは所有者
 限定（<code>0600</code>）で作成されます。フラグ無しの <code>config export</code> はバージョン管理に
 置いても安全です。両者は <code>config import</code> で往復でき、上書きではなく名前とエンドポイント
@@ -639,6 +672,38 @@ CLI が意図的に持たない便宜であって、欠いている機能では�
 プロバイダーに対して同じことをします。推測はしません — どのエントリにも一致しない、
 または複数（同じホストを共有する 2 つのエントリ）に一致するエンドポイントは、リンク
 されないまま一般レートで価格付けされます。</p>
+<h2 id="section-13">アップグレード</h2>
+<pre><code>kiwano upgrade [--check | --dry-run] [--version TAG]
+</code></pre>
+<p>アプリが自分自身を更新できるのは、それがインストーラーを伴うウィンドウだからです。
+サーバーにはどちらもなく、<code>upgrade</code> がその代わりになります。リリース記録に最新版を
+尋ね、<code>--check</code> で止められない限り、このプラットフォーム用のバンドルをダウンロードし、
+リリースが宣言するダイジェストと照合してから、実行中のクライアントの隣にある
+<code>kiwano</code> と <code>kiwanod</code> を置き換えます。</p>
+<ul>
+<li><code>--check</code> は公開されている内容を表示するだけで、何もインストールしません。役目が
+「新しいものがあれば知らせる」だけの cron ジョブに向いています。</li>
+<li><code>--dry-run</code> は何をインストールするかを表示し、何もダウンロードしません。</li>
+<li><code>--version v0.4.19</code> は新しくなくてもそのリリースをインストールします。これが
+問題のあるリリースをロールバックする方法です。</li>
+</ul>
+<p>次の場合はインストールを拒否します: リリースがダイジェストを宣言していない、ダウンロード
+がそれと一致しない、バンドルにどちらかのバイナリが欠けている。各バイナリは一時的な名前で
+書き出され、古いものの上に改名されます。中断されたアップグレードは切り詰められた実行
+ファイルではなく、以前の 2 つをそのまま残します。</p>
+<p><strong>ゲートウェイは再起動しません。</strong> デーモンがシステム unit か、ユーザー unit か、
+誰かが手で起動したプロセスかは、そのマシンしか知らない事実です。誤った作法での再起動は、
+<code>INSTALL.md</code> が警告している <code>Restart=on-failure</code> との衝突そのものです。コマンドは
+該当するものを表示します:</p>
+<pre><code>the running gateway is still the old build — restart it to pick this up:
+  systemctl --user restart kiwanod
+</code></pre>
+<p>それが実行されるまで、<code>kiwano --version</code> とディスク上のバイナリは新しく、<code>status</code> に
+答えるゲートウェイは古いビルドのままです — <code>kiwano status</code> の 1 行目はデーモン自身の
+バージョンなので、直接見比べられます。</p>
+<p>最新リリースは <code>install.sh</code> が使うミラーからダウンロードし、GitHub をフォールバックに
+します。指定した <code>--version</code> は常にリリースそのものから取得します。ミラーのオブジェクト名
+にはバージョンが無く、何を求めても最新のバイト列を返すからです。</p>
 <h2 id="対応">アプリとの対応</h2>
 <p>デスクトップアプリのユーザー向け機能は、本質的にグラフィカルなもの（トレイ、ウィンドウ、
 テーマ、通知、i18n、アプリ内セルフアップデート）を除いて、すべてここから到達できます。</p>
@@ -660,10 +725,6 @@ CLI が意図的に持たない便宜であって、欠いている機能では�
 <tr>
 <td>プロバイダーをカレントにする</td>
 <td><code>providers enable</code>, <code>providers use</code></td>
-</tr>
-<tr>
-<td>プロバイダーのサーキットブレーカーをリセット</td>
-<td><code>providers reset-circuit</code>、または編集ダイアログの<strong>ブレーカーをリセット</strong></td>
 </tr>
 <tr>
 <td>レイテンシ / エンドポイント / モデルのプローブ</td>
@@ -738,13 +799,21 @@ CLI が意図的に持たない便宜であって、欠いている機能では�
 <td><code>catalog list|sync|currency</code></td>
 </tr>
 <tr>
+<td>データベースの使用量と圧縮</td>
+<td><code>db stats</code>, <code>db vacuum</code></td>
+</tr>
+<tr>
 <td>デーモンのライフサイクル</td>
 <td><code>gateway start|stop|restart</code></td>
 </tr>
+<tr>
+<td>アップデートの確認とインストール</td>
+<td><code>upgrade [--check] [--version TAG]</code></td>
+</tr>
 </tbody></table>
-<p>どこにも無いもの: アップデートの確認、アップデートのダウンロード、進捗イベントの
-ストリームです。これらはデスクトップアプリのインストーラーの性質であり、サーバー
-バンドルは新しいものをインストールして更新します。</p>
+<p>ここで共有しないもの: アップデート時にアプリがウィンドウに表示する進捗イベントの
+ストリームです。<code>upgrade</code> は一度にダウンロードしてから報告します。シェルのプロンプトに
+収まる形です。</p>
 <h2 id="kiwano-cli-移行"><code>kiwano-cli</code> からの移行</h2>
 <p><code>kiwano-cli</code> は無くなり、エイリアスもありません。それが行っていたことはすべて
 <code>kiwano</code> の下にありますが、知っておくべき 2 つの違いがあります:</p>

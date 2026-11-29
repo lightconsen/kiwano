@@ -308,7 +308,6 @@ kiwano providers add --name N --endpoint URL [--key K] [--protocol P]
 kiwano providers edit &lt;ID&gt; [any of the above]
 kiwano providers use &lt;ID&gt; --agent AGENT      switch an agent, forcing single strategy
 kiwano providers enable &lt;ID&gt;                 make it the current route, keeping the strategy
-kiwano providers reset-circuit &lt;ID&gt;          close its breaker for every agent routed to it
 kiwano providers remove &lt;ID&gt;
 kiwano providers quota &lt;ID&gt; [--force]        plan quota windows
 kiwano providers price &lt;ID&gt; --model M --input X --output Y
@@ -380,12 +379,6 @@ key, it does not blank it.</p>
 silently drops the value otherwise, and a flag that does nothing is worse than
 one that refuses). <code>--plan-query</code> is what makes <code>providers quota</code> able to ask
 anything at all.</p>
-<p><code>providers reset-circuit</code> is the one provider command that changes nothing
-about the provider. The breaker is the running daemon&#39;s memory — four
-consecutive failures close a provider to an agent for a minute — so a key or a
-proxy you have just fixed is still refused until that minute runs out. This
-closes every breaker the provider has and prints the agents that were actually
-being held back, which is the part no config edit could tell you.</p>
 <p><code>--unit</code> says what a <code>--limit</code> counts: <code>requests</code>, <code>wan_tokens</code>, or a currency the
 Hub publishes a rate for. That last one is checked rather than stored, and exits 2
 with the currencies it does know: a limit is measured against costs priced in other
@@ -626,6 +619,24 @@ scripted poll would silently swallow the alert you were waiting for. Pass
 <code>--mark-notified</code> if you genuinely want the CLI to take over delivery.</p>
 <p><code>logs clear</code> requires <code>--yes</code>: the app confirms with a dialog, and a flag is the
 equivalent for a shell with no TTY.</p>
+<h3 id="the-database-file">The database file</h3>
+<pre><code>kiwano db stats
+kiwano db vacuum [--dry-run]
+</code></pre>
+<p><code>db stats</code> reports the footprint in four parts: what the file takes on disk,
+what is in use, what is free (pages freed by a prune or a clear, kept for
+reuse), and the size of the captured bodies. It goes over the admin plane like
+every other read, because the CLI still never opens the daemon&#39;s database, so
+it answers only while the gateway is running.</p>
+<p><code>db vacuum</code> rewrites the file to only the pages in use. It needs an exclusive
+lock and therefore <strong>requires the gateway to be stopped</strong> — it checks by asking
+the daemon, and refuses with the command to run rather than attempting the
+rewrite anyway. <code>--dry-run</code> says how much it would return without doing it.</p>
+<p>The bodies that dominate the file are stored deduplicated: a chat client resends
+its whole conversation on every turn, so each turn is split into chunks and a
+repeated chunk is stored once. A database written before that change converts
+itself in the background on the first run after upgrading; <code>db stats</code> reports
+the conversion until it has no rows left to do.</p>
 <h3 id="settings-config-and-catalog">Settings, config and catalog</h3>
 <pre><code>kiwano settings get
 kiwano settings set --key KEY=VALUE [--key ...] [--patch JSON]
@@ -641,6 +652,30 @@ kiwano catalog currency
 <p>Values to <code>settings set</code> are parsed as JSON when they parse, so
 <code>--key cost_alert=false</code> is a boolean and <code>--key log_retention_days=30</code> a
 number.</p>
+<p>Two body limits are easy to confuse, and they are not the same one:</p>
+<ul>
+<li><strong>Request admission</strong> (<code>max_body_bytes</code>, &quot;Request admission&quot; in the app&#39;s
+Settings) is the largest inbound request the gateway will accept. Default
+<strong>32 MiB</strong>; any other value is held between 1 MiB and 256 MiB, and <code>0</code> means
+the default. A request that crosses it is refused with <strong>413</strong> while its body
+is being read — no route is resolved and nothing is forwarded — and the
+refusal is written to the request log with the agent, session and size it
+carried, so a client&#39;s &quot;413 Payload Too Large&quot; has a visible cause. Both the
+client and the log get the ceiling itself (&quot;over this gateway&#39;s 32 MiB
+admission limit&quot;) and the setting that moves it, rather than a bare &quot;length
+limit exceeded&quot;. A body whose transfer breaks part-way is <strong>400</strong>, not 413:
+only a body that actually crossed the cap is refused as too large. Raising
+the cap costs memory for every request in flight, because the body is
+buffered whole so it can be metered and repaired before it leaves.</li>
+<li><strong>Body size limit</strong> (<code>log_max_body_bytes</code>) caps what is <em>stored</em>, not what is
+accepted: a body over it is kept truncated. <code>0</code> stores every byte.</li>
+</ul>
+<p>A request whose body is compressed (<code>Content-Encoding: gzip</code>, <code>br</code>, …) is
+refused with <strong>415</strong>. Kiwano reads request bodies itself — to meter them and to
+check a client key&#39;s model allowlist — and it has no request-side decompressor,
+so a compressed body would be metered and allowlisted against bytes it never
+parsed. Agents do not compress request bodies; a client that does is outside
+what this gateway speaks.</p>
 <p><code>config export --include-keys</code> writes live credentials and the file is created
 owner-only (<code>0600</code>) for that reason. <code>config export</code> without the flag is safe to
 keep in version control; the two round-trip through <code>config import</code>, which
@@ -688,6 +723,39 @@ its endpoint names exactly one entry, and <code>catalog sync</code> does the sam
 providers that have no link yet. Nothing is guessed — an endpoint that matches
 no entry, or more than one (two entries sharing a host), stays unlinked and is
 priced at the general rate.</p>
+<h2 id="upgrading">Upgrading</h2>
+<pre><code>kiwano upgrade [--check | --dry-run] [--version TAG]
+</code></pre>
+<p>The app updates itself because it is a window with an installer attached. A
+server has neither, and <code>upgrade</code> is what stands in for them: it asks the release
+record for the newest version, and — unless told to stop at <code>--check</code> — downloads
+the bundle for this platform, holds it to the digest the release declares, and
+replaces the <code>kiwano</code> and <code>kiwanod</code> beside the running client.</p>
+<ul>
+<li><code>--check</code> prints what is published and installs nothing. Useful from a cron
+job whose only job is to shout when something newer exists.</li>
+<li><code>--dry-run</code> says what it would install, and downloads nothing.</li>
+<li><code>--version v0.4.19</code> installs that release even though it is not newer — this is
+how a bad release is rolled back.</li>
+</ul>
+<p>It refuses to install when the release declares no digest, when the download does
+not match it, or when the bundle lacks either binary. Each binary is written
+under a temporary name and renamed over the old one, so an interrupted upgrade
+leaves the previous pair in place rather than a truncated executable.</p>
+<p><strong>It does not restart the gateway.</strong> Whether the daemon runs as a system unit, a
+user unit, or a process someone started by hand is a fact only that machine
+knows, and a restart in the wrong register is the <code>Restart=on-failure</code> fight
+<code>INSTALL.md</code> warns about. The command prints the one that applies:</p>
+<pre><code>the running gateway is still the old build — restart it to pick this up:
+  systemctl --user restart kiwanod
+</code></pre>
+<p>Until that runs, <code>kiwano --version</code> and the binary on disk are new while the
+gateway answering <code>status</code> is still the old build — <code>kiwano status</code> prints the
+daemon&#39;s own version on its first line, so the two can be compared directly.</p>
+<p>On the newest release the download comes from the mirror <code>install.sh</code> uses, with
+GitHub as the fallback; a pinned <code>--version</code> always comes from the release
+itself, because the mirror&#39;s object names carry no version and would serve the
+newest bytes regardless of what was asked for.</p>
 <h2 id="how-this-maps-onto-the-app">How this maps onto the app</h2>
 <p>Every user-facing capability of the desktop app is reachable here except the
 inherently graphical ones (tray, window, theme, notifications, i18n, in-app
@@ -710,10 +778,6 @@ self-update).</p>
 <tr>
 <td>Make a provider current</td>
 <td><code>providers enable</code>, <code>providers use</code></td>
-</tr>
-<tr>
-<td>Reset a provider&#39;s circuit breaker</td>
-<td><code>providers reset-circuit</code>, or <strong>Reset breaker</strong> in its edit dialog</td>
 </tr>
 <tr>
 <td>Latency / endpoint / model probes</td>
@@ -788,13 +852,21 @@ self-update).</p>
 <td><code>catalog list|sync|currency</code></td>
 </tr>
 <tr>
+<td>Database footprint and compaction</td>
+<td><code>db stats</code>, <code>db vacuum</code></td>
+</tr>
+<tr>
 <td>Daemon lifecycle</td>
 <td><code>gateway start|stop|restart</code></td>
 </tr>
+<tr>
+<td>Update check and install</td>
+<td><code>upgrade [--check] [--version TAG]</code></td>
+</tr>
 </tbody></table>
-<p>Not covered anywhere: the update check, the update download, and the progress
-event stream. Those are properties of the desktop app&#39;s installer, and the
-server bundle is updated by installing a new one.</p>
+<p>What the app does not share with this: the progress event stream an update shows
+in its window. <code>upgrade</code> downloads in one step and reports when it is done, which
+is what a shell prompt has room for.</p>
 <h2 id="migrating-from-kiwano-cli">Migrating from <code>kiwano-cli</code></h2>
 <p><code>kiwano-cli</code> is gone and there is no alias. Everything it did is under <code>kiwano</code>,
 with two differences worth knowing:</p>

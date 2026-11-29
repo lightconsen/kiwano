@@ -302,7 +302,6 @@ kiwano providers add --name N --endpoint URL [--key K] [--protocol P]
 kiwano providers edit &lt;ID&gt; [any of the above]
 kiwano providers use &lt;ID&gt; --agent AGENT      switch an agent, forcing single strategy
 kiwano providers enable &lt;ID&gt;                 make it the current route, keeping the strategy
-kiwano providers reset-circuit &lt;ID&gt;          close its breaker for every agent routed to it
 kiwano providers remove &lt;ID&gt;
 kiwano providers quota &lt;ID&gt; [--force]        plan quota windows
 kiwano providers price &lt;ID&gt; --model M --input X --output Y
@@ -339,10 +338,6 @@ kiwano providers probe latency|endpoint|models
 <p>除非供應商是方案,否則 <code>--plan-limit-*</code> 會被拒絕(否則底層會默默丟掉這個
 值,而一個什麼都不做的旗標比一個會拒絕的旗標更糟)。<code>--plan-query</code> 才是
 <code>providers quota</code> 問得出任何東西的前提。</p>
-<p><code>providers reset-circuit</code> 是唯一一個不改動供應商任何東西的供應商命令。熔斷器活在
-執行中的守護程式記憶體裡(連續失敗四次,就把發給該 Agent 的路由關上一分鐘),所以你
-剛換好的 Key 或修好的代理,在這一分鐘過去之前仍然會被拒絕。這條命令會關掉該供應商
-所有的熔斷器,並列出確實被擋住的 Agent——這一點任何設定編輯都告訴不了你。</p>
 <p><code>--unit</code> 說明 <code>--limit</code> 計算的是什麼:<code>requests</code>、<code>wan_tokens</code>,或 Hub 有
 公布匯率的貨幣。最後一種是檢查而非儲存,不認得時會以結束碼 2 結束,並附上
 它認得的貨幣:限額是拿來與以其他貨幣計價的成本相比,沒有匯率的限額會被
@@ -535,6 +530,19 @@ kiwano logs dir
 真的要 CLI 接手遞送,請傳入 <code>--mark-notified</code>。</p>
 <p><code>logs clear</code> 需要 <code>--yes</code>:應用程式用對話框確認,而對沒有 TTY 的 shell
 來說,旗標就是對等做法。</p>
+<h3 id="資料庫檔案">資料庫檔案</h3>
+<pre><code>kiwano db stats
+kiwano db vacuum [--dry-run]
+</code></pre>
+<p><code>db stats</code> 分四部分報告佔用:檔案在磁碟上佔多大、實際用了多少、空閒多少(被清理
+或清空騰出來、留著重用的頁),以及擷取的請求主體有多大。和其它讀取一樣走管理
+平面,因為 CLI 從不直接開啟常駐程式的資料庫,所以只有閘道在執行時它才有答案。</p>
+<p><code>db vacuum</code> 把檔案重寫成只含在用的頁。它需要排他鎖,因此<strong>必須先把閘道停掉</strong>——
+它藉由詢問常駐程式來檢查,並給出該執行的命令,而不是照樣改寫。<code>--dry-run</code> 只
+報告能騰出多少而不動手。</p>
+<p>佔滿檔案的主要是請求主體,它們以去重方式儲存:聊天用戶端每一輪都會重送整段對話,
+所以每一輪被切成塊,重複的塊只存一次。在那次改動之前寫入的資料庫,會在升級後
+第一次執行時於背景下自行轉換;<code>db stats</code> 會一直報告轉換進度,直到沒有列需要處理。</p>
 <h3 id="設定-組態與目錄">設定、組態與目錄</h3>
 <pre><code>kiwano settings get
 kiwano settings set --key KEY=VALUE [--key ...] [--patch JSON]
@@ -549,6 +557,24 @@ kiwano catalog currency
 </code></pre>
 <p><code>settings set</code> 的值若能以 JSON 解析就會如此解析,所以
 <code>--key cost_alert=false</code> 是布林值,<code>--key log_retention_days=30</code> 是數字。</p>
+<p>兩個請求主體上限很容易混淆,而它們並不是同一個:</p>
+<ul>
+<li><strong>請求接納</strong>(<code>max_body_bytes</code>,App 的 Settings 裡叫「Request admission」)是閘道願意
+收下的最大入站請求。預設 <strong>32 MiB</strong>;其它值會被夾在 1 MiB 與 256 MiB 之間,<code>0</code> 表示
+預設值。超過它的請求在<strong>讀取主體時</strong>就以 <strong>413</strong> 拒絕——不解析路由,也不轉發——這次
+拒絕會帶著它攜帶的 agent、session 與大小寫進請求日誌,所以用戶端的 &quot;413 Payload Too
+Large&quot; 有一個看得見的原因。用戶端與日誌拿到的都是<strong>上限本身</strong>(「over this gateway&#39;s
+32 MiB admission limit」)和改它的那個設定項,而不是一句光禿禿的 &quot;length limit
+exceeded&quot;。傳輸中途斷掉的請求主體是 <strong>400</strong> 而不是 413:只有真的越過上限的主體才按
+「太大」拒絕。調高這個上限要付出記憶體:請求主體是整段緩衝的,因為它在離開之前要被
+計量與修復。</li>
+<li><strong>主體大小上限</strong>(<code>log_max_body_bytes</code>)限制的是<strong>存多少</strong>,不是收多少:超過它的主體
+會被截斷保存。<code>0</code> 表示每個位元組都存。</li>
+</ul>
+<p>請求主體帶壓縮(<code>Content-Encoding: gzip</code>、<code>br</code> 等)的請求以 <strong>415</strong> 拒絕。Kiwano 自己
+讀請求主體——為了計量,也為了核對 client key 的 model 允許清單——而它沒有請求側的解壓
+器,所以壓縮過的主體會被按它根本沒解析過的位元組去計量與允許清單檢查。Agent 不會壓縮
+請求主體;這樣做的用戶端不在這個閘道能講的協定之內。</p>
 <p><code>config export --include-keys</code> 會寫出使用中的憑證,因此該檔案以僅限擁有者
 (<code>0600</code>)建立。不帶該旗標的 <code>config export</code> 可安心放進版本控制;兩者都能
 經由 <code>config import</code> 往返,匯入時依名稱與端點合併,而不是覆寫。</p>
@@ -587,6 +613,32 @@ kiwano providers add --name DeepSeek --endpoint https://api.deepseek.com/anthrop
 端點恰好對到一個條目時連結該供應商,<code>catalog sync</code> 也對還沒有連結的供應商
 做同樣的事。不做任何猜測——對不到任何條目、或對到多個(兩個條目共用一個
 主機)的端點會保持未連結,並按一般價格計價。</p>
+<h2 id="升級">升級</h2>
+<pre><code>kiwano upgrade [--check | --dry-run] [--version TAG]
+</code></pre>
+<p>應用程式能自我更新,因為它是一個附帶安裝程式的視窗。伺服器兩者都沒有,<code>upgrade</code>
+就是它們的替代:它向發佈記錄詢問最新版本,除非停在 <code>--check</code>,否則下載本平台的
+套裝、用發佈方宣告的摘要驗證它,並就地替換正在執行的用戶端旁邊的 <code>kiwano</code> 與
+<code>kiwanod</code>。</p>
+<ul>
+<li><code>--check</code> 只報告發佈了什麼,不安裝任何東西。適合一個唯一職責是「有新版就喊一聲」
+的 cron 任務。</li>
+<li><code>--dry-run</code> 說明它會安裝什麼,不下載任何東西。</li>
+<li><code>--version v0.4.19</code> 即使不更新也要安裝該版本——這是回滾一個有問題的發佈的方式。</li>
+</ul>
+<p>以下情況它會拒絕安裝:發佈沒有宣告摘要、下載與摘要不符、或套裝裡少了任何一個
+執行檔。每個執行檔先寫到臨時名稱,再改名覆蓋舊的,所以中途中斷的升級留下的是舊的
+一對執行檔,而不是一個被截斷的執行檔。</p>
+<p><strong>它不會重新啟動閘道。</strong> 常駐程式是系統層 unit、使用者層 unit,還是有人手工啟動的
+行程,只有那台機器自己知道,而在錯誤的登記方式裡重新啟動,正是 <code>INSTALL.md</code> 警告的
+<code>Restart=on-failure</code> 拉鋸。命令會印出適用的那一條:</p>
+<pre><code>the running gateway is still the old build — restart it to pick this up:
+  systemctl --user restart kiwanod
+</code></pre>
+<p>在它執行之前,<code>kiwano --version</code> 和磁碟上的執行檔已經是新的,而回答 <code>status</code> 的
+閘道仍是舊建置——<code>kiwano status</code> 首行印的是常駐程式自己的版本,兩邊可以直接對照。</p>
+<p>最新版本從 <code>install.sh</code> 使用的鏡像下載,GitHub 作為後備;指定的 <code>--version</code> 一律
+從發佈本身下載,因為鏡像的物件名稱不帶版本,無論要求什麼都會給出最新的位元組。</p>
 <h2 id="與應用程式的對應關係">與應用程式的對應關係</h2>
 <p>桌面應用程式的每一項使用者可見能力在這裡都搆得到,除了本質上屬於圖形的
 那些(系統匣、視窗、佈景主題、通知、i18n、應用程式內自我更新)。</p>
@@ -608,10 +660,6 @@ kiwano providers add --name DeepSeek --endpoint https://api.deepseek.com/anthrop
 <tr>
 <td>把供應商設為當前</td>
 <td><code>providers enable</code>, <code>providers use</code></td>
-</tr>
-<tr>
-<td>重置供應商的熔斷器</td>
-<td><code>providers reset-circuit</code>,或編輯對話框裡的<strong>重置熔斷</strong></td>
 </tr>
 <tr>
 <td>延遲 / 端點 / 模型探測</td>
@@ -686,12 +734,20 @@ kiwano providers add --name DeepSeek --endpoint https://api.deepseek.com/anthrop
 <td><code>catalog list|sync|currency</code></td>
 </tr>
 <tr>
+<td>資料庫佔用與壓縮</td>
+<td><code>db stats</code>, <code>db vacuum</code></td>
+</tr>
+<tr>
 <td>常駐程式生命週期</td>
 <td><code>gateway start|stop|restart</code></td>
 </tr>
+<tr>
+<td>更新檢查與安裝</td>
+<td><code>upgrade [--check] [--version TAG]</code></td>
+</tr>
 </tbody></table>
-<p>完全沒有涵蓋的:更新檢查、更新下載,以及進度事件串流。那些是桌面應用程式
-安裝程式的性質,而伺服器套裝是藉由安裝新的來更新。</p>
+<p>與這裡不共享的是:更新時應用程式在視窗裡顯示的進度事件串流。<code>upgrade</code> 一次下載
+完再報告,這是 shell 提示字元裝得下的形態。</p>
 <h2 id="從-kiwano-cli-移轉">從 <code>kiwano-cli</code> 移轉</h2>
 <p><code>kiwano-cli</code> 已經移除,也沒有別名。它做過的一切都在 <code>kiwano</code> 之下,有兩個
 值得知道的差異:</p>

@@ -207,8 +207,8 @@ code, pre { font-family: var(--font-mono); }
 </tr>
 <tr>
 <td><code>failover</code></td>
-<td>按优先级取第一个熔断器可用的候选。</td>
-<td>所有熔断器都断开时,仍会尝试主供应商。429 设置供应商自己声明的短暂暂停;500 计入熔断器。</td>
+<td>按优先级取第一个候选。</td>
+<td>失败的尝试按同一顺序交给下一个候选重放;失败过的供应商在下一个请求里仍是队首。</td>
 </tr>
 <tr>
 <td><code>roundrobin</code></td>
@@ -227,7 +227,7 @@ code, pre { font-family: var(--font-mono); }
 </tr>
 <tr>
 <td><code>least-busy</code></td>
-<td>熔断器可用、当前在途请求数最少的候选。</td>
+<td>当前在途请求数最少的候选。</td>
 <td>会话先排干(与其他粘性策略一致);优先级顺序打破平局。</td>
 </tr>
 </tbody></table>
@@ -279,17 +279,11 @@ code, pre { font-family: var(--font-mono); }
 它们把那个否则只能事后去日志页面翻的问题,当场答在响应上:<strong>这个回答——到底
 是谁服务的?</strong> 取的值与请求据以计量的归因是同一份,所以头上说的就是账上记的。
 被网关自己拒绝的请求——花费限额、客户端密钥的策略——没有回执:没有谁服务了它。</p>
-<h2 id="供应商把自己摘出去的时候-熔断器">供应商把自己摘出去的时候:熔断器</h2>
-<p>每个供应商对每个 Agent 各有一个<strong>熔断器</strong>:连续失败四次(或十个请求里错误率
-达到 60%)就打开,该 Agent 不再被路由过去,直到 60 秒超时放一个探测请求通行。
-连续两次认证被拒也会打开它;打开期间,网关直接重放上游那个 401,而不是拿一个
-已知被拒的 Key 再花一次请求。</p>
-<p>熔断器活在<strong>运行中的守护进程内存里</strong>,不在供应商那一行里——这也正是恢复是一个
-按钮、而不是一次编辑的原因。换好 Key、修好代理都不会清掉它:熔断器并不知道
-发生了什么变化,唯一能关掉它的是超时。该供应商「详细」里的<strong>重置熔断</strong>,或者
-<code>kiwano providers reset-circuit &lt;ID&gt;</code>,会为路由到它的每个 Agent 关掉熔断,并点名
-哪些 Agent 确实被挡住了。供应商的配置一点没变,所以它不属于保存的一部分:
-按下即生效。</p>
+<h2 id="什么会让供应商退出路由">什么会让供应商退出路由</h2>
+<p>只有两件事,而且都是用户自己定的:某供应商<strong>超了计费上限</strong>,或者用
+<code>kiwano providers disable</code> 把它停用。两者都不是从流量里记下来的。一个供应商失败时会
+重试,然后由同一次请求 failover 给别的候选;下一个请求照样会再找它——不记账,所以
+厂商的故障恢复了,或者你刚换好 Key,它立刻就会重新被使用,而不用等某个时钟走完。</p>
 <h2 id="花费限额-agent-限额">花费限额(Agent 限额)</h2>
 <p>每个 Agent 可以按周期设限额——<code>day</code>、<code>weekly</code>、<code>monthly</code>、<code>yearly</code> 或
 <code>all</code>——每个限额由数额和单位组成:请求数(<code>requests</code>)、万 token 块

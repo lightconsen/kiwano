@@ -302,7 +302,6 @@ kiwano providers add --name N --endpoint URL [--key K] [--protocol P]
 kiwano providers edit &lt;ID&gt; [any of the above]
 kiwano providers use &lt;ID&gt; --agent AGENT      switch an agent, forcing single strategy
 kiwano providers enable &lt;ID&gt;                 make it the current route, keeping the strategy
-kiwano providers reset-circuit &lt;ID&gt;          close its breaker for every agent routed to it
 kiwano providers remove &lt;ID&gt;
 kiwano providers quota &lt;ID&gt; [--force]        plan quota windows
 kiwano providers price &lt;ID&gt; --model M --input X --output Y
@@ -339,10 +338,6 @@ timeout。</p>
 <p>除非供应商是套餐,否则 <code>--plan-limit-*</code> 会被拒绝(否则底层会默默丢弃这个值,
 而一个什么都不做的标志比一个会拒绝的标志更糟)。<code>--plan-query</code> 才是
 <code>providers quota</code> 能问到任何东西的前提。</p>
-<p><code>providers reset-circuit</code> 是唯一一个不改动供应商任何东西的供应商命令。熔断器活在
-运行中的守护进程内存里(连续失败四次,就把发给该 Agent 的路由关上一分钟),所以你
-刚换好的 Key 或修好的代理,在这一分钟过去之前仍然会被拒绝。这条命令会关掉该供应商
-所有的熔断器,并列出确实被挡住的 Agent——这一点任何配置编辑都告诉不了你。</p>
 <p><code>--unit</code> 说明 <code>--limit</code> 计数的是什么:<code>requests</code>、<code>wan_tokens</code>,或 Hub 公布了
 汇率的某种货币。最后一种只做检查而不存储,遇到不认识的就以退出码 2 结束,并
 列出它认识的货币:限额要用来与以其他货币计价的成本比较,没有汇率的限额会被
@@ -535,6 +530,19 @@ kiwano logs dir
 接手投递,请传入 <code>--mark-notified</code>。</p>
 <p><code>logs clear</code> 需要 <code>--yes</code>:应用用对话框确认,而对没有 TTY 的 shell 来说,标志
 就是对等的做法。</p>
+<h3 id="数据库文件">数据库文件</h3>
+<pre><code>kiwano db stats
+kiwano db vacuum [--dry-run]
+</code></pre>
+<p><code>db stats</code> 分四部分报告占用:文件在磁盘上占多大、实际用了多少、空闲多少(被清理
+或清空腾出来、留着复用的页),以及抓取的请求体有多大。和其它读取一样走管理平面,
+因为 CLI 从不直接打开守护进程的数据库,所以只有网关在运行时它才有答案。</p>
+<p><code>db vacuum</code> 把文件重写成只含在用的页。它需要排他锁,因此<strong>必须先把网关停掉</strong>——
+它通过询问守护进程来检查,并给出该执行的命令,而不是照样改写。<code>--dry-run</code> 只报告
+能腾出多少而不动手。</p>
+<p>占满文件的主要是请求体,它们按去重方式存储:聊天客户端每一轮都会重发整段对话,
+所以每一轮被切成块,重复的块只存一次。在那次改动之前写入的数据库,会在升级后
+第一次运行时于后台自行转换;<code>db stats</code> 会一直报告转换进度,直到没有行需要处理。</p>
 <h3 id="设置-配置与目录">设置、配置与目录</h3>
 <pre><code>kiwano settings get
 kiwano settings set --key KEY=VALUE [--key ...] [--patch JSON]
@@ -549,6 +557,23 @@ kiwano catalog currency
 </code></pre>
 <p><code>settings set</code> 的值只要能解析成 JSON 就会按 JSON 解析,所以
 <code>--key cost_alert=false</code> 是布尔值,<code>--key log_retention_days=30</code> 是数字。</p>
+<p>两个请求体上限很容易混,而它们不是同一个:</p>
+<ul>
+<li><strong>请求接纳</strong>(<code>max_body_bytes</code>,App 的 Settings 里叫「Request admission」)是网关愿意
+收下的最大入站请求。默认 <strong>32 MiB</strong>;其它值会被夹在 1 MiB 与 256 MiB 之间,<code>0</code> 表示
+默认值。越过它的请求在<strong>读体时</strong>就以 <strong>413</strong> 拒绝——不解析路由,也不转发——这次拒绝
+会带着它携带的 agent、session 与大小写进请求日志,所以客户端的 &quot;413 Payload Too
+Large&quot; 有一个看得见的原因。客户端和日志拿到的都是<strong>上限本身</strong>(「over this gateway&#39;s
+32 MiB admission limit」)和改它的那个设置项,而不是一句光秃秃的 &quot;length limit
+exceeded&quot;。传输中途断掉的请求体是 <strong>400</strong> 而不是 413:只有真的越过上限的体才按「太大」
+拒绝。调高这个上限要付出内存:请求体是整段缓冲的,因为它在离开之前要被计量和修复。</li>
+<li><strong>报文体上限</strong>(<code>log_max_body_bytes</code>)限制的是<strong>存多少</strong>,不是收多少:超过它的报文被
+截断保存。<code>0</code> 表示每个字节都存。</li>
+</ul>
+<p>请求体带压缩(<code>Content-Encoding: gzip</code>、<code>br</code> 等)的请求以 <strong>415</strong> 拒绝。Kiwano 自己读
+请求体——为了计量,也为了核对 client key 的 model 白名单——而它没有请求侧解压器,所以压
+缩过的报文会被按它根本没解析过的字节去计量和白名单检查。Agent 不会压缩请求体;这样做
+的客户端不在这个网关能讲的协议之内。</p>
 <p><code>config export --include-keys</code> 会写出正在使用的凭证,因此该文件以仅限属主
 (<code>0600</code>)的方式创建。不带该标志的 <code>config export</code> 可以放心放进版本控制;两者
 都能经由 <code>config import</code> 往返,导入时按名称和端点合并,而不是覆盖。</p>
@@ -587,6 +612,31 @@ kiwano providers add --name DeepSeek --endpoint https://api.deepseek.com/anthrop
 恰好对应一个条目时链接该供应商,<code>catalog sync</code> 也对还没有链接的供应商做同样的
 事。不做任何猜测——匹配不到任何条目、或匹配到多个条目(两个条目共用一个主机)
 的端点会保持未链接,并按一般价格计价。</p>
+<h2 id="升级">升级</h2>
+<pre><code>kiwano upgrade [--check | --dry-run] [--version TAG]
+</code></pre>
+<p>应用能自我更新,因为它是一个附带安装器的窗口。服务器两者都没有,<code>upgrade</code> 就是
+它们的替代:它向发布记录询问最新版本,除非停在 <code>--check</code>,否则下载本平台的套件、
+用发布方声明的摘要校验它,并就地替换正在运行的客户端旁边的 <code>kiwano</code> 与 <code>kiwanod</code>。</p>
+<ul>
+<li><code>--check</code> 只报告发布了什么,不安装任何东西。适合一个唯一职责是&quot;有新版就喊一声&quot;
+的 cron 任务。</li>
+<li><code>--dry-run</code> 说明它会安装什么,不下载任何东西。</li>
+<li><code>--version v0.4.19</code> 即使不更新也要安装该版本——这是回滚一个有问题的发布的方式。</li>
+</ul>
+<p>以下情况它会拒绝安装:发布没有声明摘要、下载与摘要不符、或套件里少了任何一个
+二进制。每个二进制先写到临时名字,再改名覆盖旧的,所以中途中断的升级留下的是旧的
+一对二进制,而不是一个被截断的可执行文件。</p>
+<p><strong>它不会重启网关。</strong> 守护进程是系统级 unit、用户级 unit,还是有人手工启动的进程,
+只有那台机器自己知道,而在错误的登记方式里重启,正是 <code>INSTALL.md</code> 警告的
+<code>Restart=on-failure</code> 拉锯。命令会打印适用的那一条:</p>
+<pre><code>the running gateway is still the old build — restart it to pick this up:
+  systemctl --user restart kiwanod
+</code></pre>
+<p>在它执行之前,<code>kiwano --version</code> 和磁盘上的二进制已经是新的,而回答 <code>status</code> 的
+网关仍是旧构建——<code>kiwano status</code> 首行打印的是守护进程自己的版本,两边可以直接对照。</p>
+<p>最新版本从 <code>install.sh</code> 使用的镜像下载,GitHub 作为兜底;指定的 <code>--version</code> 一律
+从发布本身下载,因为镜像的对象名不带版本,无论要求什么都会给出最新的字节。</p>
 <h2 id="与应用的对应关系">与应用的对应关系</h2>
 <p>桌面应用里每一项面向用户的能力在这里都能到达,除了本质上是图形的那几项(托盘、
 窗口、主题、通知、i18n、应用内自我更新)。</p>
@@ -608,10 +658,6 @@ kiwano providers add --name DeepSeek --endpoint https://api.deepseek.com/anthrop
 <tr>
 <td>把供应商设为当前</td>
 <td><code>providers enable</code>, <code>providers use</code></td>
-</tr>
-<tr>
-<td>重置供应商的熔断器</td>
-<td><code>providers reset-circuit</code>,或编辑对话框里的<strong>重置熔断</strong></td>
 </tr>
 <tr>
 <td>延迟 / 端点 / 模型探测</td>
@@ -686,12 +732,20 @@ kiwano providers add --name DeepSeek --endpoint https://api.deepseek.com/anthrop
 <td><code>catalog list|sync|currency</code></td>
 </tr>
 <tr>
+<td>数据库占用与压缩</td>
+<td><code>db stats</code>, <code>db vacuum</code></td>
+</tr>
+<tr>
 <td>守护进程生命周期</td>
 <td><code>gateway start|stop|restart</code></td>
 </tr>
+<tr>
+<td>更新检查与安装</td>
+<td><code>upgrade [--check] [--version TAG]</code></td>
+</tr>
 </tbody></table>
-<p>完全没有涵盖的:更新检查、更新下载,以及进度事件流。那些是桌面应用安装程序的
-属性,而服务器套件是通过安装一个新的来更新。</p>
+<p>与这里不共享的是:更新时应用在窗口里显示的进度事件流。<code>upgrade</code> 一次性下载完
+再报告,这是 shell 提示符装得下的形态。</p>
 <h2 id="从-kiwano-cli-迁移">从 <code>kiwano-cli</code> 迁移</h2>
 <p><code>kiwano-cli</code> 已经移除,也没有别名。它做过的一切都在 <code>kiwano</code> 之下,有两个值得
 知道的差异:</p>

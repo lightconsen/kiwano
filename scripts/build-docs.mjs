@@ -28,16 +28,111 @@
 // would go stale the way the hero version line did.
 //
 // Usage: node scripts/build-docs.mjs
+//        node scripts/build-docs.mjs --check
+//        node scripts/build-docs.mjs --out=<dir>
+//
+// `--check` renders into a temporary directory and compares the result with
+// what is committed, exiting 1 on any difference. It exists because the output
+// is git-tracked: a docs edit that skips the render leaves site/docs/ stale,
+// and the site workflow regenerating on deploy hides that — the committed tree
+// silently drifts from its source, which is how four releases of breaker-era
+// text accumulated in it before anyone noticed. CI runs it on every push.
+//
+// `--out=<dir>` renders somewhere else; `--check` uses it, and nothing else
+// should need to. The comparison uses full git history for the sitemap's
+// lastmod values, so a CI checkout must not be shallow (both workflows set
+// `fetch-depth: 0`, or every page would claim today's date).
 
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, existsSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { execFileSync, execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { execSync } from "node:child_process";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+// ── where the render lands ──────────────────────────────────────────────────
+//
+// Everything below writes under OUT, which is the repository unless `--out`
+// says otherwise. `--check` renders into a temp tree through the same code
+// path and diffs that against site/, so the check exercises the real renderer
+// rather than a second implementation of it.
+const OUT_ARG = process.argv.find((a) => a.startsWith("--out="));
+const OUT = OUT_ARG ? resolve(OUT_ARG.slice("--out=".length)) : ROOT;
+const CHECK = process.argv.includes("--check");
+
+if (CHECK) {
+  const dir = mkdtempSync(join(tmpdir(), "kiwano-docs-check-"));
+  try {
+    execFileSync(
+      process.execPath,
+      [fileURLToPath(import.meta.url), `--out=${dir}`],
+      { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    );
+  } catch (e) {
+    console.error("build-docs --check: the render itself failed:");
+    console.error((e.stderr || e.message || "").toString().trim());
+    process.exit(1);
+  }
+  const drift = diffTrees(join(ROOT, "site"), join(dir, "site"));
+  rmSync(dir, { recursive: true, force: true });
+  if (drift.length === 0) {
+    console.log("build-docs --check: site/docs/ and sitemap.xml match their sources");
+    process.exit(0);
+  }
+  console.error(
+    "build-docs --check: the committed docs are stale — run `node scripts/build-docs.mjs` and commit the result\n",
+  );
+  for (const line of drift) console.error(`  ${line}`);
+  process.exit(1);
+}
+
+/** Every file under `dir`, as paths relative to it. */
+function walk(dir, base = dir, acc = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walk(full, base, acc);
+    else acc.push(relative(base, full));
+  }
+  return acc;
+}
+
+/** Differences between what is committed under `site/docs` + `sitemap.xml`
+    and what the renderer produced. Only those two paths belong to this
+    script; `site/index.html` and `site/src` are the landing page's. */
+function diffTrees(committedSite, renderedSite) {
+  const rel = (root) =>
+    [
+      ...walk(join(root, "docs")).map((p) => join("docs", p)),
+      "sitemap.xml",
+    ].sort();
+  const committed = rel(committedSite);
+  const rendered = rel(renderedSite);
+  const drift = [];
+  const missing = rendered.filter((p) => !committed.includes(p));
+  const stale = committed.filter((p) => !rendered.includes(p));
+  for (const p of missing) drift.push(`missing from site/${p} (the sources produce it)`);
+  for (const p of stale) drift.push(`site/${p} is no longer produced by any source`);
+  for (const p of rendered.filter((q) => committed.includes(q))) {
+    const a = readFileSync(join(renderedSite, p));
+    const b = readFileSync(join(committedSite, p));
+    if (!a.equals(b)) drift.push(`site/${p} differs from what the sources render`);
+  }
+  return drift;
+}
+
 const DOCS = join(ROOT, "docs");
-const SITE_DOCS = join(ROOT, "site", "docs");
+const SITE_DIR = join(OUT, "site");
+const SITE_DOCS = join(SITE_DIR, "docs");
 const GITHUB_BLOB = "https://github.com/lightconsen/kiwano/blob/main";
 const SITE = "https://kiwano.cc";
 
@@ -808,5 +903,5 @@ const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 ${urls.join("\n")}
 </urlset>
 `;
-writeFileSync(join(ROOT, "site", "sitemap.xml"), sitemap);
+writeFileSync(join(SITE_DIR, "sitemap.xml"), sitemap);
 console.log(`build-docs: sitemap.xml — ${urls.length} urls`);

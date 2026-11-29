@@ -148,3 +148,30 @@ jobs:
       - name: Frontend tests
         working-directory: app
         run: pnpm test
+
+  # site/docs/ and site/sitemap.xml are git-tracked build outputs of
+  # scripts/build-docs.mjs, and `docs/*.md` edits that never ran it left them
+  # four releases stale — invisible because the site workflow re-renders on
+  # deploy, so only the repository copy drifted. This gate renders into a
+  # temp tree and fails on any difference.
+  #
+  # Full history on purpose: the sitemap's lastmod is each source file's last
+  # commit date, and a shallow clone makes every page claim today. The site
+  # workflow needs the same `fetch-depth: 0` for the same reason.
+  #
+  # No install step: the renderer's one dependency (marked) is vendored, and
+  # the runner's own Node is enough — so this is seconds, not a toolchain.
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Docs are what their sources render
+        run: node scripts/build-docs.mjs --check

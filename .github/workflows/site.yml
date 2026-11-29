@@ -59,7 +59,13 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      # Full history: build-docs.mjs writes each docs page's lastmod from the
+      # last commit that touched its source, and a shallow clone answers every
+      # page with today's date — which is what the deployed sitemap said until
+      # this was set.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:

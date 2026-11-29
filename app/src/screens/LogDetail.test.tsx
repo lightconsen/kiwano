@@ -1,7 +1,7 @@
 // One request log's own page: what a row click leaves to. The table's tests
 // stop at "the row asks the Dashboard to navigate"; these pin what that page
 // shows — the record, the two note blocks split apart, and the way back.
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -152,6 +152,10 @@ describe("the Copy button", () => {
     apiMock.getRequestLog.mockResolvedValue(detail());
     render(<LogDetail logId={99} />);
     const button = await screen.findByRole("button", { name: en.common.copy });
+    // The button is rendered (disabled) before the row arrives — `findByRole`
+    // matches it either way, and a click on a disabled button is a no-op, which
+    // leaves the notice below empty. This waits for the row, not for the button.
+    await waitFor(() => expect(button).toBeEnabled());
 
     // Fake timers before the click: the notice's timeout is armed by it, and a
     // timer armed on the real clock is not the one advanced below.
@@ -185,7 +189,10 @@ describe("the Copy button", () => {
     apiMock.getRequestLog.mockResolvedValue(detail());
     render(<LogDetail logId={99} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: en.common.copy }));
+    const button = await screen.findByRole("button", { name: en.common.copy });
+    // Disabled until the row arrives; a click on it would be a no-op.
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
     await act(async () => {});
 
     expect(screen.getByRole("status")).toHaveTextContent(en.logs.copyFailed);
@@ -201,7 +208,9 @@ describe("the Copy button", () => {
     apiMock.getRequestLog.mockResolvedValue(detail({ request_body: "x".repeat(300 * 1024) }));
     render(<LogDetail logId={99} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: en.common.copy }));
+    const button = await screen.findByRole("button", { name: en.common.copy });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
     await act(async () => {});
 
     expect(screen.getByRole("status")).toHaveTextContent(en.logs.copyFailed);

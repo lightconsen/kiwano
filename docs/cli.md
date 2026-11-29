@@ -619,6 +619,48 @@ providers that have no link yet. Nothing is guessed — an endpoint that matches
 no entry, or more than one (two entries sharing a host), stays unlinked and is
 priced at the general rate.
 
+## Upgrading
+
+```
+kiwano upgrade [--check | --dry-run] [--version TAG]
+```
+
+The app updates itself because it is a window with an installer attached. A
+server has neither, and `upgrade` is what stands in for them: it asks the release
+record for the newest version, and — unless told to stop at `--check` — downloads
+the bundle for this platform, holds it to the digest the release declares, and
+replaces the `kiwano` and `kiwanod` beside the running client.
+
+- `--check` prints what is published and installs nothing. Useful from a cron
+  job whose only job is to shout when something newer exists.
+- `--dry-run` says what it would install, and downloads nothing.
+- `--version v0.4.19` installs that release even though it is not newer — this is
+  how a bad release is rolled back.
+
+It refuses to install when the release declares no digest, when the download does
+not match it, or when the bundle lacks either binary. Each binary is written
+under a temporary name and renamed over the old one, so an interrupted upgrade
+leaves the previous pair in place rather than a truncated executable.
+
+**It does not restart the gateway.** Whether the daemon runs as a system unit, a
+user unit, or a process someone started by hand is a fact only that machine
+knows, and a restart in the wrong register is the `Restart=on-failure` fight
+`INSTALL.md` warns about. The command prints the one that applies:
+
+```
+the running gateway is still the old build — restart it to pick this up:
+  systemctl --user restart kiwanod
+```
+
+Until that runs, `kiwano --version` and the binary on disk are new while the
+gateway answering `status` is still the old build — `kiwano status` prints the
+daemon's own version on its first line, so the two can be compared directly.
+
+On the newest release the download comes from the mirror `install.sh` uses, with
+GitHub as the fallback; a pinned `--version` always comes from the release
+itself, because the mirror's object names carry no version and would serve the
+newest bytes regardless of what was asked for.
+
 ## How this maps onto the app
 
 Every user-facing capability of the desktop app is reachable here except the
@@ -650,10 +692,11 @@ self-update).
 | Catalog shelf + Hub sync + currencies | `catalog list\|sync\|currency` |
 | Database footprint and compaction | `db stats`, `db vacuum` |
 | Daemon lifecycle | `gateway start\|stop\|restart` |
+| Update check and install | `upgrade [--check] [--version TAG]` |
 
-Not covered anywhere: the update check, the update download, and the progress
-event stream. Those are properties of the desktop app's installer, and the
-server bundle is updated by installing a new one.
+What the app does not share with this: the progress event stream an update shows
+in its window. `upgrade` downloads in one step and reports when it is done, which
+is what a shell prompt has room for.
 
 ## Migrating from `kiwano-cli`
 

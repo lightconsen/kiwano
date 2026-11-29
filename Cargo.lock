@@ -2667,6 +2667,7 @@ version = "0.4.20"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
+ "flate2",
  "kiwano-adapters",
  "kiwano-api",
  "kiwanod",
@@ -2677,6 +2678,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2",
+ "tar",
  "tempfile",
  "tokio",
  "tracing",

@@ -152,6 +152,33 @@ pub enum Command {
     /// The database file itself: what it holds, and reclaiming its space
     #[command(subcommand)]
     Db(DbCmd),
+
+    /// Update this machine's CLI and gateway to a published release
+    ///
+    /// The desktop app updates itself; this is the same operation for a server
+    /// with no app on it. Downloads the bundle for this platform, checks it
+    /// against the digest the release publishes, and replaces `kiwano` and
+    /// `kiwanod` beside the running client — each atomically, so an interrupted
+    /// upgrade leaves the old pair working. The gateway is *not* restarted:
+    /// whether it runs under systemd or by hand is this machine's business, and
+    /// the command prints the right one to run.
+    Upgrade(UpgradeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct UpgradeArgs {
+    /// Report whether a newer release exists, and install nothing
+    #[arg(long)]
+    pub check: bool,
+
+    /// Say what would be installed, and download nothing
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Install a particular release (`v0.4.19`) instead of the newest — how a
+    /// bad release is rolled back
+    #[arg(long, value_name = "TAG")]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]

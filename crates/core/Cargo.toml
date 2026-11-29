@@ -19,6 +19,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 reqwest = { version = "0.13" }
+# `kiwano upgrade` (upgrade.rs): the server bundle is a tar.gz, and both
+# decoders are already in the tree — flate2 via reqwest's decompression and tar
+# via the app's updater plugin. Naming them here is an edge, not a new
+# dependency.
+tar = "0.4"
+flate2 = "1"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 tokio = { version = "1", features = ["rt", "time"] }

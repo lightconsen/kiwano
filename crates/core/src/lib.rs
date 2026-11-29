@@ -18,6 +18,9 @@
 //! - [`pricing`]: the GUI-readable price table and currency conversion.
 //! - [`csv`]: request-log export.
 //! - [`insights`]: the metrics and rules behind `kiwano insights`.
+//! - [`upgrade`]: the server bundle — find the newest release, verify it, and
+//!   replace the two binaries that are running. What the app's updater plugin is
+//!   to the desktop, this is to a machine with no desktop on it.
 //!
 //! Nothing here depends on Tauri, and nothing here may: the CLI links this crate
 //! without a display server anywhere in sight.
@@ -41,6 +44,7 @@ pub mod sync;
 pub mod takeover;
 #[cfg(test)]
 mod test_env;
+pub mod upgrade;
 pub mod vm;
 
 /// Run a future to completion, for callers that are not async themselves.

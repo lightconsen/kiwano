@@ -161,6 +161,18 @@ server usable — the gateway only routes keys it minted itself, so an agent
 pointed at the port by hand is refused), read the logs, export the config. See
 [`docs/cli.md`](docs/cli.md) for the full command reference.
 
+Updating is one command, too — the app updates itself through a window, and this
+is the same operation without one:
+
+```bash
+kiwano upgrade --check   # is anything newer?
+kiwano upgrade           # download, verify, replace both binaries
+```
+
+It replaces `kiwano` and `kiwanod` beside itself and prints the service restart
+to run; it does not restart the gateway itself, because whether that is a system
+unit, a user unit or a hand-started process is the machine's business.
+
 ### Monitoring the gateway
 
 The data plane (`127.0.0.1:8317`) carries two read-only endpoints outside the

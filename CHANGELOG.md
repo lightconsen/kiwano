@@ -19,6 +19,32 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+### Added
+
+- **`kiwano upgrade` — the app's self-update, for a machine with no app.** The
+  desktop app updates itself through Tauri's updater; a headless host had only
+  `curl … | sh`, a script that has to be downloaded before it can be asked
+  whether anything newer exists. `kiwano upgrade` asks the release record,
+  downloads this platform's bundle, holds it to the digest the release declares,
+  and replaces the `kiwano` and `kiwanod` beside itself — each by an atomic
+  rename, so an interrupted upgrade leaves the old pair in place rather than a
+  truncated binary. `--check` reports and installs nothing (a cron job's whole
+  job); `--dry-run` says what it would install; `--version v0.4.19` installs a
+  particular release even though it is not newer, which is how a bad one is
+  rolled back. The newest bundle comes from the mirror `install.sh` uses with
+  GitHub as the fallback; a pinned version comes from the release itself,
+  because the mirror's names carry no version. It refuses a release with no
+  declared digest, a download that does not match it, and a bundle missing
+  either binary.
+
+  It does **not** restart the gateway. Whether the daemon is a system unit, a
+  user unit or a hand-started process is the machine's business, and a restart
+  in the wrong register is the `Restart=on-failure` fight `INSTALL.md` warns
+  about — so the command prints the one that applies instead. Until that runs,
+  `kiwano --version` is new while the daemon answering `status` is still the old
+  build; `kiwano status` prints the daemon's own version on its first line, so
+  the two can be compared.
+
 ## [0.4.20] - 2026-11-28
 
 **The version where the 32 MiB wall gets a handle.** The data plane refused any

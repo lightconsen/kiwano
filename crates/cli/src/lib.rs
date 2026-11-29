@@ -331,6 +331,10 @@ fn dispatch(command: &Command, ctx: &mut Ctx) -> Result<i32, CliError> {
             cmds::db(cmd, ctx)?;
             Ok(EXIT_OK)
         }
+        Command::Upgrade(args) => {
+            cmds::upgrade(args, ctx)?;
+            Ok(EXIT_OK)
+        }
         Command::Dashboard(args) => {
             cmds::dashboard(args, ctx)?;
             Ok(EXIT_OK)

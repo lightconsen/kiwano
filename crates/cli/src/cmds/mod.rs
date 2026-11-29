@@ -38,6 +38,7 @@ pub mod rules;
 pub mod sessions;
 pub mod settings;
 pub mod status;
+pub mod upgrade;
 pub mod usage;
 
 // ── the public surface, re-exported so every `cmds::x` path still resolves ──
@@ -59,6 +60,7 @@ pub use rules::rules;
 pub use sessions::sessions;
 pub use settings::{catalog, config, import, settings};
 pub use status::status;
+pub use upgrade::upgrade;
 pub use usage::usage;
 
 /// The runtime error every command maps a failure into.

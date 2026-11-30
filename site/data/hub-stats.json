@@ -1,8 +1,32 @@
 {
-  "generated_at": "2026-11-23T20:07:34+00:00",
+  "generated_at": "2026-11-30T21:21:27+00:00",
   "source": "github-release-assets",
-  "note": "installer downloads summed over 58 releases. Every release's mirror-verification step fetches each asset once (~5 per release), so the honest count is the sum minus that floor. Downloads are not installs: retries, abandoned downloads and install.sh users are all invisible here.",
+  "note": "installer downloads summed over 62 releases. Every release's mirror-verification step fetches each asset once (~5 per release), so the honest count is the sum minus that floor. Downloads are not installs: retries, abandoned downloads and install.sh users are all invisible here.",
   "releases": [
+    {
+      "tag": "v0.4.21",
+      "published": "2026-11-29T04:26:13Z",
+      "installer_downloads": 17,
+      "estimate_minus_ci_floor": 12
+    },
+    {
+      "tag": "v0.4.20",
+      "published": "2026-11-28T16:12:07Z",
+      "installer_downloads": 17,
+      "estimate_minus_ci_floor": 12
+    },
+    {
+      "tag": "v0.4.19",
+      "published": "2026-11-27T03:41:27Z",
+      "installer_downloads": 23,
+      "estimate_minus_ci_floor": 18
+    },
+    {
+      "tag": "v0.4.18",
+      "published": "2026-11-24T06:16:59Z",
+      "installer_downloads": 16,
+      "estimate_minus_ci_floor": 11
+    },
     {
       "tag": "v0.4.17",
       "published": "2026-11-15T12:14:59Z",
@@ -144,8 +168,8 @@
     {
       "tag": "v0.3.7",
       "published": "2026-10-23T05:31:55Z",
-      "installer_downloads": 39,
-      "estimate_minus_ci_floor": 34
+      "installer_downloads": 42,
+      "estimate_minus_ci_floor": 37
     },
     {
       "tag": "v0.3.6",
@@ -168,8 +192,8 @@
     {
       "tag": "v0.3.3",
       "published": "2026-10-13T01:30:56Z",
-      "installer_downloads": 38,
-      "estimate_minus_ci_floor": 33
+      "installer_downloads": 42,
+      "estimate_minus_ci_floor": 37
     },
     {
       "tag": "v0.3.2",
@@ -353,8 +377,8 @@
     }
   ],
   "totals": {
-    "installer_downloads": 1064,
-    "ci_noise_floor": 290,
-    "estimate_minus_ci_floor": 774
+    "installer_downloads": 1144,
+    "ci_noise_floor": 310,
+    "estimate_minus_ci_floor": 834
   }
 }

@@ -533,7 +533,10 @@ fn path_segments_are_merged_in_order_without_case_duplicates() {
 #[cfg(windows)]
 #[test]
 fn env_expansion_leaves_unknown_names_alone() {
-    std::env::set_var("KIWANO_DETECT_TEST", r"C:\expanded");
+    // Through the guard rather than `set_var` directly: the process environment
+    // is shared by the whole test binary, so a bare write here is a write every
+    // test serialising on `ENV_LOCK` cannot see (`test_env`).
+    let _guard = crate::test_env::EnvGuard::set("KIWANO_DETECT_TEST", Some(r"C:\expanded"));
     assert_eq!(
         expand_env_chars(r"a;%KIWANO_DETECT_TEST%;b"),
         r"a;C:\expanded;b"

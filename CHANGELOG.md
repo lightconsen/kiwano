@@ -19,6 +19,52 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+## [0.4.22] - 2026-12-09
+
+**The version where the docs stop drifting, and the sitemap stops lying.**
+Nothing about the gateway or the app changed in this one — the binaries are
+functionally 0.4.21. What did change is how the repository keeps its own record
+honest, which is the kind of thing that only matters when it is wrong.
+
+`site/docs/` is a committed build output of `docs/*.md`, and it silently fell
+four releases behind: the site workflow re-renders on deploy, so kiwano.cc
+always served current pages while the committed tree kept the circuit-breaker
+era's text — describing a feature that had been deleted. A CI job now renders
+into a temp tree and fails on any difference, so a docs edit that skips the
+render is caught before it lands.
+
+The same check exposed a second bug: the sitemap's `lastmod` is each source
+file's last commit date, and Actions' default shallow clone made every page
+claim today's date — the deployed sitemap had been telling crawlers that all 23
+pages changed daily. Both workflows now check out full history.
+
+### Added
+
+- **A CI gate for the rendered docs (`docs` job).** `scripts/build-docs.mjs`
+  gained `--check`: it renders through the same code path into a temporary
+  directory, compares against `site/docs/` and `site/sitemap.xml`, and exits 1
+  listing each file that is missing, stale, or differs. The renderer's one
+  dependency is vendored, so the job installs nothing and takes seconds.
+
+### Fixed
+
+- **The committed docs were four releases stale.** `site/docs/` had not been
+  regenerated since 2026-09-26; the deployed site was correct because it
+  rebuilds, so only the repository copy rotted. Regenerating it drops the
+  circuit-breaker paragraphs (`aff1561` deleted the breaker) and gains the
+  database-file, body-limit and `kiwano upgrade` sections.
+- **The sitemap reported every page as changed today.** Each page's `lastmod`
+  is its source file's last commit date, read with `git log`, and a shallow
+  clone answers every file with the newest commit's date. Both the `docs` CI
+  job and the site deploy now check out with `fetch-depth: 0`; the deployed
+  sitemap now carries the real dates (e.g. strategies: 2026-11-04).
+- **A frontend test raced a disabled button.** The Copy button is rendered
+  disabled until the request row arrives, and `findByRole` matches it in that
+  state — so on a loaded CI runner the click landed on a disabled button and
+  the notice never appeared; the release pipeline's CI leg went red on a race
+  twelve local runs could not reproduce. The three copy tests now wait for the
+  button to be enabled before clicking.
+
 ## [0.4.21] - 2026-11-29
 
 **The version where the server learns to update itself.** The desktop app has

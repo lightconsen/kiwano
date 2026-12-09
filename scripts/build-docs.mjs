@@ -108,7 +108,16 @@ function walk(dir, base = dir, acc = []) {
 
 /** Differences between what is committed under `site/docs` + `sitemap.xml`
     and what the renderer produced. Only those two paths belong to this
-    script; `site/index.html` and `site/src` are the landing page's. */
+    script; `site/index.html` and `site/src` are the landing page's.
+
+    `sitemap.xml` is compared with its `<lastmod>` values stripped. Each one is
+    the last commit date of the page's source, so it is *defined* to change in
+    the very commit that edits that page — a committed sitemap can never match
+    the dates a check renders from the same tree, and requiring it to would make
+    every docs edit fail this gate for being correct. The dates are the site
+    workflow's job: it re-renders before deploying, which is why the deployed
+    sitemap has always carried the right ones. What this compares is the URL
+    list, which is what a stale render gets wrong. */
 function diffTrees(committedSite, renderedSite) {
   const rel = (root) =>
     [
@@ -122,10 +131,18 @@ function diffTrees(committedSite, renderedSite) {
   const stale = committed.filter((p) => !rendered.includes(p));
   for (const p of missing) drift.push(`missing from site/${p} (the sources produce it)`);
   for (const p of stale) drift.push(`site/${p} is no longer produced by any source`);
+  // `latin1` is a byte-for-byte decode, so this compares the same bytes for
+  // the screenshots as for the HTML — no lossy UTF-8 replacement in the middle.
+  const normalize = (path, bytes) => {
+    const text = bytes.toString("latin1");
+    return path === "sitemap.xml"
+      ? text.replace(/<lastmod>[^<]*<\/lastmod>/g, "<lastmod/>")
+      : text;
+  };
   for (const p of rendered.filter((q) => committed.includes(q))) {
-    const a = readFileSync(join(renderedSite, p));
-    const b = readFileSync(join(committedSite, p));
-    if (!a.equals(b)) drift.push(`site/${p} differs from what the sources render`);
+    const a = normalize(p, readFileSync(join(renderedSite, p)));
+    const b = normalize(p, readFileSync(join(committedSite, p)));
+    if (a !== b) drift.push(`site/${p} differs from what the sources render`);
   }
   return drift;
 }

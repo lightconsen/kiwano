@@ -7,6 +7,7 @@
 //! action API is mobile-only), so the tray item is the one click from "told"
 //! to "looking" — it opens the app and deep-links where the event lives.
 
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use tauri::{Emitter, Manager};
@@ -269,10 +270,58 @@ pub(crate) fn setup_tray(app: &tauri::App, data_port: u16) -> tauri::Result<()> 
                     show_main(app);
                     let _ = app.emit("open-settings", ());
                 }
-                "quit" => app.exit(0), // the daemon outlives the GUI (tech.md §2.4 B)
+                "quit" => app.exit(0),
                 _ => {}
             }
         })
         .build(app)?;
     Ok(())
+}
+
+/// Stop the gateway on the way out of the app, unless this exit is an update
+/// relaunch.
+///
+/// Called from `RunEvent::Exit` — the one signal every way out goes through.
+/// macOS's Cmd-Q and the Dock's Quit do not produce `ExitRequested` at all
+/// (AppKit terminates the process and tao reports only `Exit`), so hooking the
+/// exit there is what makes "quit" mean the same thing however it was reached.
+///
+/// Quit is the gesture that means everything stops. Closing the window keeps
+/// the gateway serving (`settings.minimizeToTray`) — an agent pointed at the
+/// local port must keep working while the app is not on screen — but a Quit
+/// that left a daemon behind also leaves a Kiwano entry in the Dock (macOS
+/// keeps it for a process the app spawned), with no tray item and no window
+/// through which to stop it.
+///
+/// `/shutdown` rather than a signal: it is the graceful path that checkpoints
+/// the database's write-ahead log and removes the socket, and it reaches a
+/// gateway that was adopted rather than spawned — there is no child handle to
+/// kill. `sidecar::restart` explains why there is no signal fallback.
+///
+/// Runs synchronously: the process is already on its way out, there is nothing
+/// left for the event loop to do, and returning early is how a quit leaves the
+/// daemon running — the exact failure this exists to prevent. The watchdog
+/// thread would otherwise see the gap and respawn the gateway, so `shutting_down`
+/// is set first and checked there.
+pub(crate) fn stop_gateway_on_exit<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(state) = app.try_state::<crate::state::AppState>() else {
+        return;
+    };
+    if state.restarting.load(Ordering::SeqCst) {
+        // The updater started the new build and exits: that build adopts or
+        // replaces the gateway itself, and stopping it here would race it.
+        return;
+    }
+    if state.shutting_down.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if !kiwano_core::sidecar::request_shutdown(&state.admin) {
+        // Nothing answered, or the token was refused. There is nothing left to
+        // stop over this plane; the doc on `sidecar::restart` says why a signal
+        // is not a fallback worth having.
+        tracing::warn!(
+            admin = %state.admin.describe(),
+            "the gateway did not acknowledge shutdown; exiting without it"
+        );
+    }
 }

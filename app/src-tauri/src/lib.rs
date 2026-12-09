@@ -50,6 +50,7 @@ pub mod tray;
 pub mod updater;
 pub mod wake;
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 
 // The application layer lives in `kiwano-core`, shared with the CLI. Importing
@@ -167,12 +168,12 @@ pub fn run() {
             });
 
             // Sidecar lifecycle (tech.md §4.6): adopt an already-running daemon
-            // — but only one of our own version. The daemon deliberately
-            // outlives the GUI, so an upgrade meets its predecessor still
-            // holding the data port, and the two share a SQLite file whose
-            // schema only one of them may understand. `gateway_status` doubles
-            // as the liveness probe here — None means nothing is answering on
-            // the endpoint.
+            // — but only one of our own version. The daemon outlives the
+            // *window* (closing it keeps the gateway serving), so a relaunch
+            // from an update meets its predecessor still holding the data port,
+            // and the two share a SQLite file whose schema only one of them may
+            // understand. `gateway_status` doubles as the liveness probe here —
+            // None means nothing is answering on the endpoint.
             let ours = env!("CARGO_PKG_VERSION");
             let status = sidecar::gateway_status(&admin);
             let child = match sidecar::startup_action(status.as_ref(), ours) {
@@ -231,6 +232,8 @@ pub fn run() {
                 child: Mutex::new(child),
                 admin,
                 data_port,
+                shutting_down: AtomicBool::new(false),
+                restarting: AtomicBool::new(false),
                 pending_update: Mutex::new(None),
                 shell_vars: OnceLock::new(),
             });
@@ -378,24 +381,27 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app_handle, _event| {
-            // Deliberately no kill-on-exit: the gateway daemon outlives the
-            // GUI (tech.md §2.4 B). The next launch adopts it via admin ping.
-            //
+        .run(|app_handle, event| {
             // Reopening a closed-to-tray app (`open -a Kiwano`, the login item)
             // has no Dock tile to click, so macOS asks the delegate instead;
             // with nothing visible, answer the way the tray's "Open Kiwano"
             // would. Done only when the window is hidden — a reopen of the
             // already-visible window must not pull it away from its screen.
-            // The leading underscores are for the other two platforms, where
-            // the arm below compiles out and both bindings go unused.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
-            } = _event
+            } = &event
             {
-                tray::show_main(_app_handle);
+                tray::show_main(app_handle);
+            }
+
+            // Every way out — the tray's Quit, Cmd-Q, the Dock's Quit — lands
+            // here, and a quit stops the gateway with the app. See the function
+            // for why this is `Exit` and not `ExitRequested`: macOS's own quit
+            // gestures never produce the latter.
+            if let tauri::RunEvent::Exit = event {
+                tray::stop_gateway_on_exit(app_handle);
             }
         });
 }

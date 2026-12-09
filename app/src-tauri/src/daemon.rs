@@ -6,6 +6,8 @@
 //! startup sync — the third spawn `run` makes — is a catalog concern
 //! (`crate::hub`) rather than a daemon one.
 
+use std::sync::atomic::Ordering;
+
 use tauri::{Emitter, Manager, State};
 
 use crate::state::AppState;
@@ -129,6 +131,13 @@ pub(crate) fn spawn_watchdog(handle: tauri::AppHandle) {
         let Some(state) = handle.try_state::<AppState>() else {
             return;
         };
+        // The quit path has already stopped the gateway on purpose; bringing it
+        // back would be the app refusing to leave. Checked before anything else
+        // so a tick that was sleeping when the quit began cannot race the
+        // shutdown it is supposed to respect.
+        if state.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
         let child_exited = {
             let Ok(mut child) = state.child.lock() else {
                 return;

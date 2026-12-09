@@ -16,9 +16,12 @@ request. Keys never leave your machine.
 Download the signed build for your platform from
 [Releases](https://github.com/lightconsen/kiwano/releases/latest) (macOS,
 Windows, Linux) or `brew install` if you use Homebrew. The first launch
-starts the **daemon** — the local gateway — which outlives the GUI window:
-closing the app leaves the gateway serving. A tray icon shows it is up — on
-macOS that tray item is all that remains, the Dock tile leaves with the window.
+starts the **daemon** — the local gateway. Closing the window leaves it
+serving: an agent pointed at the local port keeps working while the app is not
+on screen. **Quitting** the app (the tray's *Quit Kiwano*, Cmd-Q, or the Dock)
+stops the gateway too — nothing is left running in the background. A tray icon
+shows it is up; on macOS it is all that remains once the window is closed, the
+Dock tile leaving with the window.
 
 ## 2. Register a provider
 

@@ -454,14 +454,16 @@ fn unauthorized() -> Response {
 
 /// Stop this process.
 ///
-/// The app calls this when the gateway answering the admin endpoint is not the
-/// version it ships. The daemon outlives the GUI on purpose, so the one it finds is
-/// usually not its child and there is no handle to kill — and killing it
-/// outright would skip the store's write-ahead-log checkpoint, which is the
-/// whole reason this plane exists rather than a signal. Token-guarded like
-/// `/reload`: an unauthenticated caller must not be able to take the gateway
-/// down, and `/reload` is the more powerful endpoint anyway, since it reroutes
-/// traffic through a provider of the caller's choosing.
+/// Two callers. The app uses it on quit, so quitting stops the gateway with it.
+/// It also uses it when the gateway answering the admin endpoint is not the
+/// version it ships. Either way the process may not be its child — the daemon
+/// outlives the window, and an adopted one is never a child at all — so there
+/// is no handle to kill, and killing it outright would skip the store's
+/// write-ahead-log checkpoint, which is the whole reason this plane exists
+/// rather than a signal. Token-guarded like `/reload`: an unauthenticated
+/// caller must not be able to take the gateway down, and `/reload` is the more
+/// powerful endpoint anyway, since it reroutes traffic through a provider of
+/// the caller's choosing.
 async fn shutdown(State(state): State<Arc<GatewayState>>, headers: HeaderMap) -> Response {
     if !authorized(&state, &headers) {
         tracing::warn!("shutdown refused: admin token missing or invalid");

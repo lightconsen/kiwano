@@ -7,11 +7,12 @@
 //! redirects to release-assets.githubusercontent.com, which stalls for users
 //! who cannot reach it.
 //! Progress streams to the UI over `update-progress` events; install then
-//! relaunches the app. The gateway daemon outlives the GUI (lib.rs bottom
-//! comment) and is adopted back on the next launch.
+//! relaunches the app. The gateway is left running across the relaunch (a quit
+//! would stop it — see `tray::stop_gateway_on_exit`) and the new build adopts
+//! it on the next launch.
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
 /// A pending update discovered on the release channel.
@@ -130,6 +131,13 @@ pub async fn download_and_install_app_update(app: AppHandle) -> Result<(), Strin
 /// replaces the bundle/AppImage in place, so re-spawning our own exe path
 /// launches the new build (Windows already relaunches inside the installer).
 fn relaunch(app: &AppHandle) {
+    // The new build adopts the running gateway; the exit path must not stop it
+    // on the way out. `Exit` cannot tell a relaunch from a quit, so this says so.
+    if let Some(state) = app.try_state::<crate::state::AppState>() {
+        state
+            .restarting
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe).spawn();
     }

@@ -19,6 +19,19 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Quitting the app now stops the gateway too.** The daemon was designed to
+  outlive the window — closing the window keeps it serving, so an agent on the
+  local port keeps working — but that also applied to *Quit*, and a quit that
+  leaves a daemon behind leaves a Kiwano entry in the macOS Dock (the system
+  keeps it for a process the app spawned) with no tray item and no window
+  through which to stop it. Every way out — the tray's *Quit Kiwano*, Cmd-Q, the
+  Dock's Quit — now goes through `POST /shutdown`, the graceful path that
+  checkpoints the database's write-ahead log and removes the socket, and then
+  exits. The updater's relaunch is exempt: it leaves the gateway running for the
+  new build to adopt. Closing the window is unchanged.
+
 ## [0.4.22] - 2026-12-09
 
 **The version where the docs stop drifting, and the sitemap stops lying.**

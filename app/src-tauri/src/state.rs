@@ -14,6 +14,7 @@
 //! its own: it opens the database directly for every command, so its writes
 //! really do leave the daemon stale.)
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, OnceLock};
 
 use kiwanod::store::Store;
@@ -32,6 +33,21 @@ pub struct AppState {
     /// caller, so nothing re-reads the environment mid-session.
     pub(crate) admin: AdminEndpoint,
     pub(crate) data_port: u16,
+    /// Whether quitting this app asked the gateway to stop with it.
+    ///
+    /// Set once, in `tray::stop_gateway_on_exit`, before `/shutdown` is called.
+    /// Read by the watchdog, which would otherwise see a dead gateway and
+    /// faithfully bring it back within five seconds — the daemon is supposed to
+    /// outlive the window when the window merely closes, so the watchdog has no
+    /// way to tell "gone on purpose" from "crashed" without being told.
+    pub(crate) shutting_down: AtomicBool,
+    /// Whether this exit is an update relaunch rather than a quit.
+    ///
+    /// An update replaces the bundle and starts the new build immediately, and
+    /// that build adopts the running gateway (or replaces it when the version
+    /// moved). Stopping the gateway on the way out would race it — so the quit
+    /// path leaves it alone. Set by `update::relaunch` before `app.exit`.
+    pub(crate) restarting: AtomicBool,
     /// Update found by the silent startup check, so the UI can show it without
     /// the user running a check by hand (see `get_pending_update`).
     pub(crate) pending_update: Mutex<Option<update::UpdateInfoVm>>,

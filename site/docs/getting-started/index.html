@@ -199,9 +199,12 @@ code, pre { font-family: var(--font-mono); }
 <p>Download the signed build for your platform from
 <a href="https://github.com/lightconsen/kiwano/releases/latest">Releases</a> (macOS,
 Windows, Linux) or <code>brew install</code> if you use Homebrew. The first launch
-starts the <strong>daemon</strong> — the local gateway — which outlives the GUI window:
-closing the app leaves the gateway serving. A tray icon shows it is up — on
-macOS that tray item is all that remains, the Dock tile leaves with the window.</p>
+starts the <strong>daemon</strong> — the local gateway. Closing the window leaves it
+serving: an agent pointed at the local port keeps working while the app is not
+on screen. <strong>Quitting</strong> the app (the tray&#39;s <em>Quit Kiwano</em>, Cmd-Q, or the Dock)
+stops the gateway too — nothing is left running in the background. A tray icon
+shows it is up; on macOS it is all that remains once the window is closed, the
+Dock tile leaving with the window.</p>
 <h2 id="2-register-a-provider">2. Register a provider</h2>
 <p>Open the <strong>Models</strong> shelf (the Hub catalog) and search a vendor — DeepSeek,
 Kimi, Zhipu GLM, OpenRouter, … — or add one manually on the <strong>Apps</strong> screen:</p>

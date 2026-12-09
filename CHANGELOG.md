@@ -19,18 +19,35 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+## [0.4.23] - 2026-12-09
+
+**The version where Quit means quit.** Closing Kiwano's window was designed to
+leave the gateway serving — an agent pointed at the local port has to keep
+working while the app is not on screen — and that rule was applied to *Quit* as
+well. The result on macOS: quit the app and a `kiwanod` lived on with no tray
+item, no window, and a Kiwano entry in the Dock that macOS keeps for a process
+the app spawned, its menu offering "Stop background running" for something the
+user had already asked to stop.
+
+Quit now stops the gateway with it. Every way out — the tray's *Quit Kiwano*,
+Cmd-Q, the Dock's Quit — goes through `POST /shutdown`, the graceful path that
+checkpoints the database's write-ahead log and removes the socket, then exits.
+Closing the window is unchanged; the updater's relaunch is exempt, because the
+new build adopts the running gateway.
+
 ### Fixed
 
-- **Quitting the app now stops the gateway too.** The daemon was designed to
-  outlive the window — closing the window keeps it serving, so an agent on the
-  local port keeps working — but that also applied to *Quit*, and a quit that
-  leaves a daemon behind leaves a Kiwano entry in the macOS Dock (the system
-  keeps it for a process the app spawned) with no tray item and no window
-  through which to stop it. Every way out — the tray's *Quit Kiwano*, Cmd-Q, the
-  Dock's Quit — now goes through `POST /shutdown`, the graceful path that
-  checkpoints the database's write-ahead log and removes the socket, and then
-  exits. The updater's relaunch is exempt: it leaves the gateway running for the
-  new build to adopt. Closing the window is unchanged.
+- **Quitting the app stops the gateway too.** The shutdown is driven from the
+  run loop's exit event, the one place macOS's Cmd-Q, the Dock's Quit and the
+  tray item all reach — AppKit's own quit gestures never produce the
+  pre-exit event the code used to listen for. The watchdog is told first, or it
+  would faithfully respawn the gateway in the seconds between `/shutdown` and
+  the process leaving; that is how a "quit" used to leave a daemon running.
+- **The docs CI gate no longer fails on a correct edit.** Each sitemap
+  `lastmod` is its source file's last commit date, so it changes in the very
+  commit that edits the page — no committed sitemap could match what the gate
+  rendered. It now compares the URL list and leaves the dates to the site
+  workflow, which re-renders on deploy.
 
 ## [0.4.22] - 2026-12-09
 

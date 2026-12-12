@@ -14,7 +14,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { en } from "@/i18n/en";
 import type { RequestLogEntry, Session } from "@/api/types";
 
-import RequestLogs, { type Tab } from "./RequestLogs";
+import RequestLogs, { fmtTime, type Tab } from "./RequestLogs";
 
 const { apiMock, saveMock, openSession, openLog } = vi.hoisted(() => ({
   openSession: vi.fn(),
@@ -581,5 +581,28 @@ describe("the sessions view", () => {
     // Seven arguments, and a provider is not one of them: the structural
     // guarantee behind the note the reader is shown.
     expect(apiMock.listSessions.mock.calls[0]).toHaveLength(7);
+  });
+});
+
+describe("a request's timestamp", () => {
+  // The stored stamp is UTC; the column has to read in the reader's zone, or it
+  // disagrees with the chart above it by the offset (the bug that made a 21:xx
+  // request show as 13:xx). `Date` reads the zone off the string and formats in
+  // the machine's, exactly as the sessions table's `fmtStamp` does.
+  it("renders in local time, not the UTC it is stored in", () => {
+    const ts = "2026-12-12T13:37:22+00:00";
+    const at = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const expected = `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(
+      at.getHours(),
+    )}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
+    expect(fmtTime(ts)).toBe(expected);
+    // And not the raw slice, whatever this machine's zone happens to be: the
+    // UTC hour is 13, so a local zone east of UTC+? must not echo "13:37".
+    expect(fmtTime(ts)).not.toBe("12-12 13:37:22");
+  });
+
+  it("leaves an unparseable stamp alone instead of printing NaN", () => {
+    expect(fmtTime("not-a-timestamp")).toBe("not-a-timestamp");
   });
 });

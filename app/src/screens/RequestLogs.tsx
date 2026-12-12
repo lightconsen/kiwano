@@ -93,9 +93,22 @@ const RANGES: { id: RangeId; labelKey: KeyPath<Messages> }[] = [
   { id: "custom", labelKey: "logs.rangeCustom" },
 ];
 
+/** An RFC3339 stamp as the reader's local "MM-DD HH:MM:SS".
+ *
+ * The stored `ts` is UTC. Slicing the string was showing UTC beside a chart
+ * (Usage Trend, today's totals) bucketed in the reader's own zone — the same
+ * request read 21:xx upstairs and 13:xx here, eight hours apart, with nothing
+ * on the page saying so. `new Date` parses the zone from the string and the
+ * getters format in the machine's own, the conversion `fmtStamp` in the
+ * sessions table already does. A stamp that will not parse comes back as-is,
+ * rather than as `NaN`, so a malformed row is still diagnosable. */
 export function fmtTime(ts: string): string {
-  // RFC3339 → "MM-DD HH:MM:SS" (local tool: compact column beats full ISO)
-  return ts.replace("T", " ").slice(5, 19);
+  const at = new Date(ts);
+  if (Number.isNaN(at.getTime())) return ts;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(
+    at.getMinutes(),
+  )}:${pad(at.getSeconds())}`;
 }
 
 function fmtBytes(n: number): string {

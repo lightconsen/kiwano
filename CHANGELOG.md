@@ -19,6 +19,43 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+## [0.4.24] - 2026-12-13
+
+**The version where the log list tells the right time, and a background failure
+cannot take the app with it.** Two reports from one machine, one cosmetic and
+one not: a request logged at 21:xx showed as 13:xx in the Logs list, and the app
+would vanish from the tray with the gateway still serving — macOS holding a
+Kiwano entry in the Dock, its menu offering to stop something the user had lost
+the window to stop.
+
+The first was a timezone: the log list sliced the stored UTC string instead of
+converting, so it read eight hours behind every other screen. The second was a
+crash — two SIGABRTs, both within half a second of a wake-triggered window
+reload, the app dead but its daemon (a separate process) still answering. The
+crash's exact site is still unknown; what this release does is make the next one
+name itself, and remove the abort paths a background task should never have had.
+
+### Fixed
+
+- **The Logs list shows the reader's local time.** `fmtTime` cut the RFC3339
+  string at `T`, and the stored stamp is UTC — so the list read eight hours
+  behind Today's totals and Usage Trend, which bucket by `tz_offset_minutes`, and
+  behind the sessions table, which already formatted through `Date`. One 21:xx
+  request read as 13:xx there and 21:xx on the chart above it. It parses through
+  `Date` now and formats from its local getters; an unparseable stamp comes back
+  as-is rather than `NaN`.
+- **A panic names its thread, location and backtrace.** The release profile is
+  `panic = "abort"`, so a panic on any thread is the whole process — and the two
+  crashes left only `panic in a function that cannot unwind` in the log, with no
+  function named. The hook now records the thread, `file:line:col`, and a
+  captured backtrace, so the next occurrence is diagnosable.
+- **A background task can no longer abort the app.** The Hub sync unwrapped its
+  blocking task with `.expect`, turning a panicked task into an app-wide abort
+  from an optional background enhancement; it is matched and logged now. The
+  tray's event-bridge locks recovered from poisoning instead of `.expect`-ing —
+  a poisoned mutex of strings is still readable, and aborting the process for a
+  menu line is the wrong trade.
+
 ## [0.4.23] - 2026-12-09
 
 **The version where Quit means quit.** Closing Kiwano's window was designed to

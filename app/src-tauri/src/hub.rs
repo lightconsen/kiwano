@@ -34,11 +34,22 @@ pub(crate) fn spawn_hub_sync(handle: tauri::AppHandle) {
             if *delay > 0 {
                 tokio::time::sleep(std::time::Duration::from_secs(*delay)).await;
             }
-            let outcome = tokio::task::spawn_blocking(|| {
+            // A blocking task that panicked comes back as `Err(JoinError)`, not a
+            // value — and with `panic = "abort"` the `.expect` that used to be
+            // here would abort the whole app from a background enhancement. The
+            // join error is logged and the loop gives up, the same quiet failure
+            // as a Hub that cannot be reached: the cached catalog still works.
+            let outcome = match tokio::task::spawn_blocking(|| {
                 kiwano_core::daemon_api::DaemonApi::connect().sync_hub()
             })
             .await
-            .expect("the sync task did not panic");
+            {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    tracing::warn!(error = %e, "hub sync task did not finish");
+                    return;
+                }
+            };
             match outcome {
                 // Already current: the manifest sha matched the cache.
                 Ok(r) => {

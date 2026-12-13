@@ -97,7 +97,11 @@ pub(crate) fn refresh_with_event<R: tauri::Runtime>(
     };
 
     let link_clone = link.clone();
-    let mut events = TRAY_EVENTS.lock().expect("tray events poisoned");
+    // A poisoned mutex means some earlier holder panicked; the vector itself is
+    // just strings, still readable. Recovering rather than aborting: this runs on
+    // the gateway event bridge, and with `panic = "abort"` an `.expect` here would
+    // take the app down for a menu line.
+    let mut events = TRAY_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
     // The same fact re-delivered after a reconnect replaces its old line
     // rather than stacking a duplicate.
     events.retain(|e| e.link != link_clone);
@@ -197,7 +201,10 @@ pub(crate) fn refresh_tray<R: tauri::Runtime>(
     update: Option<&str>,
 ) -> tauri::Result<()> {
     if let Some(tray) = app.tray_by_id("kiwano-tray") {
-        let events = TRAY_EVENTS.lock().expect("tray events poisoned").clone();
+        let events = TRAY_EVENTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         tray.set_menu(Some(tray_menu(app, data_port, update, Some(&events))?))?;
     }
     Ok(())

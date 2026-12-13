@@ -105,9 +105,29 @@ pub fn init(db_path: &Path) -> Option<PathBuf> {
         .init();
 
     // A panic is the case the log exists for, and by default it goes to stderr
-    // with the rest.
+    // with the rest. The default message names the payload and the source
+    // location but not the thread or the stack, and that is what the two
+    // SIGABRTs on 2026-12-07 and 2026-12-12 left behind: an abort with no
+    // function named, only `panic in a function that cannot unwind`. So the
+    // hook records the thread and captures a backtrace — the release profile
+    // keeps symbols out of the binary (`strip = true`), but the addresses still
+    // land against the crash report's own, and a debug or local build prints
+    // the names.
     std::panic::set_hook(Box::new(|info| {
-        tracing::error!(panic = %info, "panicked");
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("<unnamed>");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "<unknown>".to_string());
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        tracing::error!(
+            thread = %name,
+            location = %location,
+            panic = %info,
+            backtrace = %backtrace,
+            "panicked"
+        );
     }));
 
     Some(dir)

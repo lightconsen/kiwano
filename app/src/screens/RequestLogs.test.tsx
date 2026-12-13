@@ -589,17 +589,22 @@ describe("a request's timestamp", () => {
   // disagrees with the chart above it by the offset (the bug that made a 21:xx
   // request show as 13:xx). `Date` reads the zone off the string and formats in
   // the machine's, exactly as the sessions table's `fmtStamp` does.
-  it("renders in local time, not the UTC it is stored in", () => {
-    const ts = "2026-12-12T13:37:22+00:00";
-    const at = new Date(ts);
+  it("shows one local time for one instant, whichever offset spells it", () => {
+    // The same moment, two ways: 13:37 UTC is 21:37 in UTC+8. Slicing the text
+    // renders them eight hours apart; parsing to a `Date` and formatting locally
+    // renders them identically — and the assertion holds in any zone the test
+    // machine happens to be in, including the UTC runner.
+    const asUtc = "2026-12-12T13:37:22+00:00";
+    const asPlus8 = "2026-12-12T21:37:22+08:00";
+    expect(fmtTime(asUtc)).toBe(fmtTime(asPlus8));
+    // And it is the local rendering, not some fixed one: matches Date's own.
+    const at = new Date(asUtc);
     const pad = (n: number) => String(n).padStart(2, "0");
-    const expected = `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(
-      at.getHours(),
-    )}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
-    expect(fmtTime(ts)).toBe(expected);
-    // And not the raw slice, whatever this machine's zone happens to be: the
-    // UTC hour is 13, so a local zone east of UTC+? must not echo "13:37".
-    expect(fmtTime(ts)).not.toBe("12-12 13:37:22");
+    expect(fmtTime(asUtc)).toBe(
+      `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(
+        at.getMinutes(),
+      )}:${pad(at.getSeconds())}`,
+    );
   });
 
   it("leaves an unparseable stamp alone instead of printing NaN", () => {

@@ -2597,6 +2597,22 @@ async fn a_stalled_stream_is_abandoned_and_recorded() {
     let row = rows.first().expect("the stream is logged");
     assert_eq!(row.error_kind.as_deref(), Some("stream_timeout"));
     assert!(row.is_streaming);
+
+    // The metered row lands beside the log one, and its status column is
+    // constrained to ok/error — an abandoned stream used to write
+    // `"stream_timeout"` there and fail the CHECK, dropping the row silently.
+    let mut metered = 0;
+    for _ in 0..60 {
+        metered = state.store.usage_totals(None, None, None).unwrap().requests;
+        if metered >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        metered, 1,
+        "an abandoned stream is still a metered request — its usage row must land"
+    );
 }
 
 /// A failing primary is replayed against the next candidate: the client asks

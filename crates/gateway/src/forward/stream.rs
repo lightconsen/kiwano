@@ -176,7 +176,14 @@ impl SseUsageStream {
             first_byte_seen = self.first_chunk.is_some(),
             "stream went silent; abandoned"
         );
-        self.sample.status = "stream_timeout";
+        // The `usage` table's status column is constrained to `'ok'`/`'error'`
+        // (migrations v1 / the v40 rebuild); writing `"stream_timeout"` here
+        // made every record_usage() call for an abandoned stream fail with
+        // `CHECK constraint failed: status IN ('ok','error')` — the row simply
+        // never landed. The detail lives in the request log's `error_kind`
+        // (`stream_timeout`, below), which is where it is readable; the usage
+        // row only needs to say the request did not succeed.
+        self.sample.status = "error";
         if let Some(log) = self.sample.log.as_mut() {
             log.error_kind = Some("stream_timeout".to_string());
             log.error_message = Some(message.clone());
@@ -544,7 +551,10 @@ mod tests {
         let sample = rx
             .try_recv()
             .expect("the abandoned stream still reports itself");
-        assert_eq!(sample.status, "stream_timeout");
+        // The usage column is constrained to ok/error; the timeout is named in
+        // the request log's error_kind instead (`stream_timeout`), which this
+        // test leaves None on purpose — it is about the stream, not the log.
+        assert_eq!(sample.status, "error");
     }
 
     /// Synthetic chunk source with awkward boundaries (a usage event split in

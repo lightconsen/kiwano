@@ -19,6 +19,16 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A stream the gateway abandons is still metered.** When a stream went silent
+  the timeout was written into the `usage` row's status column as
+  `"stream_timeout"`, which the table's CHECK constraint rejects (`status IN
+  ('ok','error')`). The insert failed at a warning and the row was lost: the
+  request showed in Logs with its `stream_timeout` error kind, but was never
+  counted in usage totals or spend. It is recorded as `error` now, with the
+  timeout's name kept in the request log's `error_kind`.
+
 ## [0.4.24] - 2026-12-13
 
 **The version where the log list tells the right time, and a background failure

@@ -329,9 +329,15 @@ pub async fn probe_prompt(
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
-    let req = apply_auth(protocol, client.post(url), Some(key))?
-        .header("content-type", "application/json")
-        .body(prompt_body(model));
+    let mut req = apply_auth(protocol, client.post(url), Some(key))?
+        .header("content-type", "application/json");
+    // Command Code's Provider API refuses a chat request with no session id
+    // from 2026-12-23 (`400 session_id_required`); a probe is its own short
+    // conversation, so one fresh id per call.
+    if crate::forward::headers::is_command_code_host(url) {
+        req = req.header("commandcode-session-id", uuid::Uuid::new_v4().to_string());
+    }
+    let req = req.body(prompt_body(model));
     let start = std::time::Instant::now();
     let resp = req
         .send()

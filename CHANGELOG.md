@@ -28,6 +28,18 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
   request showed in Logs with its `stream_timeout` error kind, but was never
   counted in usage totals or spend. It is recorded as `error` now, with the
   timeout's name kept in the request log's `error_kind`.
+- **Command Code requests carry a session id.** Command Code's Provider API
+  requires a session id on `/v1/chat/completions`, `/v1/responses` and
+  `/v1/messages` from 2026-12-23 (`400 session_id_required`). Agents that send
+  a session header already had it passed through, but the gateway never sent
+  the per-conversation hint it resolves for clients that state none (Pi's
+  chat-completions builder, for one), so those requests would have been
+  refused. For `api.commandcode.ai` upstreams the gateway now puts that hint
+  under `CommandCode-Session-Id` when the request carries none of the session
+  headers the API reads; a client-stated session header (including
+  `CommandCode-Session-Id` itself) is left untouched. The provider latency
+  probe sends a session id too, so testing one of these providers stops
+  answering 400.
 
 ## [0.4.24] - 2026-12-13
 

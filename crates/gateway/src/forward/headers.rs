@@ -11,6 +11,75 @@ use crate::router::{RoutedRequest, UpstreamProvider};
 use crate::server::{error_into_response, GatewayState};
 use crate::store::Protocol;
 
+/// Whether `endpoint` points at Command Code's API host. The vendor has two
+/// quirks the gateway compensates for by host rather than by catalog id — a
+/// provider added by hand gets them too: its anthropic endpoint refuses a
+/// `system` role inside `messages[]` (see `forward::shim`), and its Provider
+/// API requires a session id on chat requests.
+pub(crate) fn is_command_code_host(endpoint: &str) -> bool {
+    let Some((_, rest)) = endpoint.split_once("://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    host.eq_ignore_ascii_case("api.commandcode.ai")
+}
+
+/// The session headers Command Code's Provider API reads on a request. From
+/// 2026-12-23 it refuses `/v1/chat/completions`, `/v1/responses` and
+/// `/v1/messages` with `400 session_id_required` unless the request carries a
+/// session id: its own `CommandCode-Session-Id` first, else whichever of the
+/// agent session headers below the client sent.
+const COMMAND_CODE_SESSION_HEADERS: [&str; 8] = [
+    "commandcode-session-id",
+    "x-claude-code-session-id",
+    "session-id",
+    "session_id",
+    "x-session-affinity",
+    "x-deepseek-harness-session-id",
+    "agent-session-id",
+    "x-session-id",
+];
+
+/// Command Code accepts any printable ASCII session id up to 256 characters.
+fn is_command_code_session_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// Give a Command Code request the session id its Provider API requires.
+///
+/// The client's own headers pass through verbatim, so an agent that states a
+/// session (Claude Code, Codex, OpenCode, …) already satisfies the API; one
+/// that states none — Pi's chat-completions builder has no session field at
+/// all — would be refused. The gateway already resolves a stable
+/// per-conversation id for exactly such clients (the stated header or body
+/// marker, or the derived opening fingerprint) and never sent it upstream;
+/// send it under Command Code's own header. A request already carrying one of
+/// the headers the API reads is left untouched.
+fn inject_command_code_session(
+    headers: &mut HeaderMap,
+    provider: &UpstreamProvider,
+    session: Option<&str>,
+) {
+    if !is_command_code_host(&provider.base_url) {
+        return;
+    }
+    if COMMAND_CODE_SESSION_HEADERS
+        .iter()
+        .any(|name| headers.contains_key(*name))
+    {
+        return;
+    }
+    let Some(id) = session
+        .map(str::trim)
+        .filter(|id| is_command_code_session_id(id))
+    else {
+        return;
+    };
+    if let Ok(value) = HeaderValue::from_str(id) {
+        headers.insert("commandcode-session-id", value);
+    }
+}
+
 /// Hop-by-hop headers never forwarded in either direction.
 fn is_hop_by_hop(name: &axum::http::HeaderName) -> bool {
     matches!(
@@ -123,6 +192,7 @@ pub(crate) fn build_upstream_headers(
     inbound: &HeaderMap,
     provider: &UpstreamProvider,
     key: &str,
+    session: Option<&str>,
 ) -> Result<HeaderMap, GatewayError> {
     let mut out = HeaderMap::new();
     for (k, v) in inbound {
@@ -160,6 +230,12 @@ pub(crate) fn build_upstream_headers(
             out.insert("x-goog-api-key", value);
         }
     }
+
+    // Command Code's Provider API requires a session id on chat requests
+    // (from 2026-12-23); a client that states none gets the gateway's own
+    // conversation hint. Before the custom headers so an operator's explicit
+    // header still wins.
+    inject_command_code_session(&mut out, provider, session);
 
     // Custom per-provider headers (migration v8): merged after credential
     // injection with insert-replace semantics, so they can override the
@@ -223,7 +299,12 @@ pub(crate) fn upstream_key_and_headers(
             return Err(resp);
         }
     };
-    match build_upstream_headers(inbound_headers, provider, &selected.key) {
+    match build_upstream_headers(
+        inbound_headers,
+        provider,
+        &selected.key,
+        routed.session_id.as_deref(),
+    ) {
         Ok(h) => Ok((h, selected.account)),
         Err(e) => {
             let resp = error_into_response(e, inbound);
@@ -327,6 +408,7 @@ mod tests {
             &inbound_headers(),
             &provider(Protocol::Anthropic, None),
             "sk-real-key",
+            None,
         )
         .unwrap();
         assert_eq!(headers.get("x-api-key").unwrap(), "sk-real-key");
@@ -348,9 +430,13 @@ mod tests {
             axum::http::header::ACCEPT_ENCODING,
             HeaderValue::from_static("gzip, deflate, br, zstd"),
         );
-        let headers =
-            build_upstream_headers(&inbound, &provider(Protocol::OpenAI, None), "sk-real-key")
-                .unwrap();
+        let headers = build_upstream_headers(
+            &inbound,
+            &provider(Protocol::OpenAI, None),
+            "sk-real-key",
+            None,
+        )
+        .unwrap();
         assert!(
             headers.get(axum::http::header::ACCEPT_ENCODING).is_none(),
             "the transport negotiates its own, and decodes what it agreed to"
@@ -365,6 +451,7 @@ mod tests {
             &inbound_headers(),
             &provider(Protocol::OpenAI, None),
             "sk-real-key",
+            None,
         )
         .unwrap();
         assert_eq!(
@@ -373,6 +460,93 @@ mod tests {
         );
         // x-api-key from the inbound request is stripped, not forwarded.
         assert!(headers.get("x-api-key").is_none());
+    }
+
+    fn command_code_provider(api_path: Option<&str>) -> UpstreamProvider {
+        let mut p = provider(Protocol::OpenAI, api_path);
+        p.base_url = "https://api.commandcode.ai".into();
+        p
+    }
+
+    /// Command Code's Provider API refuses a chat request with no session id
+    /// from 2026-12-23 (`400 session_id_required`). A client that states none —
+    /// Pi's chat-completions builder has no session field — gets the gateway's
+    /// own per-conversation hint under Command Code's header, so the request
+    /// is accepted without any per-agent setting.
+    #[test]
+    fn command_code_gets_a_session_header_when_the_client_states_none() {
+        let headers = build_upstream_headers(
+            &inbound_headers(),
+            &command_code_provider(Some("/provider")),
+            "sk-real-key",
+            Some("derived:0123456789abcdef"),
+        )
+        .unwrap();
+        assert_eq!(
+            headers.get("commandcode-session-id").unwrap(),
+            "derived:0123456789abcdef"
+        );
+    }
+
+    /// An agent that already sends a session header Command Code reads is left
+    /// alone: the header passes through and nothing is injected over it. A
+    /// client-stated `CommandCode-Session-Id` is never overwritten.
+    #[test]
+    fn command_code_session_headers_from_the_client_are_kept() {
+        let mut inbound = inbound_headers();
+        inbound.insert(
+            "x-claude-code-session-id",
+            HeaderValue::from_static("claude-session-1"),
+        );
+        let headers = build_upstream_headers(
+            &inbound,
+            &command_code_provider(Some("/provider")),
+            "sk-real-key",
+            Some("claude-session-1"),
+        )
+        .unwrap();
+        assert_eq!(
+            headers.get("x-claude-code-session-id").unwrap(),
+            "claude-session-1"
+        );
+        assert!(headers.get("commandcode-session-id").is_none());
+
+        let mut inbound = inbound_headers();
+        inbound.insert(
+            "commandcode-session-id",
+            HeaderValue::from_static("client-own"),
+        );
+        let headers = build_upstream_headers(
+            &inbound,
+            &command_code_provider(Some("/provider")),
+            "sk-real-key",
+            Some("something-else"),
+        )
+        .unwrap();
+        assert_eq!(headers.get("commandcode-session-id").unwrap(), "client-own");
+    }
+
+    /// The injection is scoped to Command Code's host, and a session hint that
+    /// is not printable ASCII (the API's accepted shape) is not sent.
+    #[test]
+    fn command_code_session_header_is_scoped_to_its_host() {
+        let headers = build_upstream_headers(
+            &inbound_headers(),
+            &provider(Protocol::OpenAI, None),
+            "sk-real-key",
+            Some("session-1"),
+        )
+        .unwrap();
+        assert!(headers.get("commandcode-session-id").is_none());
+
+        let headers = build_upstream_headers(
+            &inbound_headers(),
+            &command_code_provider(Some("/provider")),
+            "sk-real-key",
+            Some("bad\u{7f}value"),
+        )
+        .unwrap();
+        assert!(headers.get("commandcode-session-id").is_none());
     }
 
     #[test]
@@ -386,7 +560,7 @@ mod tests {
         custom.insert("OpenAI-Organization".to_string(), "org-1".to_string());
         p.headers = Some(custom);
 
-        let headers = build_upstream_headers(&inbound_headers(), &p, "sk-real-key").unwrap();
+        let headers = build_upstream_headers(&inbound_headers(), &p, "sk-real-key", None).unwrap();
         assert_eq!(headers.get("x-api-key").unwrap(), "override");
         assert_eq!(headers.get("api-key").unwrap(), "azure-key");
         assert_eq!(headers.get("openai-organization").unwrap(), "org-1");
@@ -405,7 +579,7 @@ mod tests {
         custom.insert("x-bad-value".to_string(), "\n\r inject".to_string());
         p.headers = Some(custom);
 
-        let headers = build_upstream_headers(&inbound_headers(), &p, "sk-real-key").unwrap();
+        let headers = build_upstream_headers(&inbound_headers(), &p, "sk-real-key", None).unwrap();
         assert_eq!(headers.get("x-good").unwrap(), "kept");
         assert!(headers.get("connection").is_none());
         // host/content-length are never settable via custom headers

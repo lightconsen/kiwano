@@ -59,6 +59,10 @@ pub(crate) fn apply_compat_shim(
     };
     // R4: provider-scoped, so it is applied here rather than inside the
     // protocol rules — every other anthropic upstream may accept the role.
+    // Command Code's anthropic endpoint answers `400 Invalid input at
+    // messages.N.role` for a `system` role inside `messages[]` (Provider API
+    // host and plan host alike); keyed on the host so a hand-added provider
+    // gets the rule too.
     if protocol == Protocol::Anthropic && crate::forward::headers::is_command_code_host(endpoint) {
         notes.extend(kiwano_adapters::proxy::providers::shim::normalize_system_roles(&mut v));
     }
@@ -67,13 +71,6 @@ pub(crate) fn apply_compat_shim(
     }
     Some((Bytes::from(serde_json::to_vec(&v).ok()?), notes.join("\n")))
 }
-
-/// Command Code's anthropic endpoint answers `400 Invalid input at
-/// messages.N.role` for a `system` role inside `messages[]` — both on its
-/// Provider API host and on the plan host, whichever spelling the entry uses.
-/// R4 is applied to that vendor's host only (see
-/// `forward::headers::is_command_code_host`), so an anthropic upstream that
-/// accepts the role is left untouched.
 
 #[cfg(test)]
 mod tests {

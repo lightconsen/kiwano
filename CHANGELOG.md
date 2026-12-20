@@ -19,6 +19,13 @@ Releases up to and including 0.1.5 predate this file; their tags carry them.
 
 ## [Unreleased]
 
+## [0.4.25] - 2026-12-21
+
+**The version where an abandoned stream still counts, and Command Code requests
+keep being answered.** Two gateway fixes: a stream that timed out left no usage
+row behind, and Command Code's Provider API's new session-id requirement is
+satisfied for clients that do not send a session header of their own.
+
 ### Fixed
 
 - **A stream the gateway abandons is still metered.** When a stream went silent

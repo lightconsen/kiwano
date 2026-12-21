@@ -1,13 +1,19 @@
 {
-  "generated_at": "2026-12-15T04:59:42+00:00",
+  "generated_at": "2026-12-21T17:51:48+00:00",
   "source": "github-release-assets",
-  "note": "installer downloads summed over 65 releases. Every release's mirror-verification step fetches each asset once (~5 per release), so the honest count is the sum minus that floor. Downloads are not installs: retries, abandoned downloads and install.sh users are all invisible here.",
+  "note": "installer downloads summed over 66 releases. Every release's mirror-verification step fetches each asset once (~5 per release), so the honest count is the sum minus that floor. Downloads are not installs: retries, abandoned downloads and install.sh users are all invisible here.",
   "releases": [
+    {
+      "tag": "v0.4.25",
+      "published": "2026-12-21T00:03:06Z",
+      "installer_downloads": 16,
+      "estimate_minus_ci_floor": 11
+    },
     {
       "tag": "v0.4.24",
       "published": "2026-12-13T03:32:00Z",
-      "installer_downloads": 19,
-      "estimate_minus_ci_floor": 14
+      "installer_downloads": 52,
+      "estimate_minus_ci_floor": 47
     },
     {
       "tag": "v0.4.23",
@@ -395,8 +401,8 @@
     }
   ],
   "totals": {
-    "installer_downloads": 1268,
-    "ci_noise_floor": 325,
-    "estimate_minus_ci_floor": 943
+    "installer_downloads": 1317,
+    "ci_noise_floor": 330,
+    "estimate_minus_ci_floor": 987
   }
 }
